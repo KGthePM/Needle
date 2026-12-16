@@ -40,7 +40,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 TIMEOUT = 10
 
 
@@ -81,6 +81,12 @@ class ProviderError(Exception):
 
 class SignInExpired(ProviderError):
     """Every sign-in Needle found has expired."""
+
+
+class SignInNeeded(ProviderError):
+    """There is no plan sign-in at all (signed out, or the CLI switched to an
+    API key). Front ends keep showing the provider card with this message so a
+    lost sign-in is visible instead of the provider silently vanishing."""
 
 
 class ResponseError(ProviderError):
@@ -214,11 +220,11 @@ def claude_oauths(cfg):
         raise ProviderError("Extra Claude accounts need a .credentials.json in their folder, "
                             "which Claude Code on the Mac doesn't write.")
     if not found:
-        raise ProviderError("Not signed in. Run `claude` and log in with your plan.")
+        raise SignInNeeded("Not signed in. Run `claude` and log in with your plan.")
     oauths = [data.get("claudeAiOauth") or {} for data in found]
     oauths = [oauth for oauth in oauths if isinstance(oauth, dict) and oauth.get("accessToken")]
     if not oauths:
-        raise ProviderError("No plan sign-in found. Claude Code may be using an API key.")
+        raise SignInNeeded("No plan sign-in found. Run `claude` to log in again (it may be using an API key).")
     return oauths
 
 
@@ -423,7 +429,7 @@ def opencode_service_entries():
 
 def opencode_oauth_credentials(auth, live=False):
     if auth.get("type") != "oauth":
-        raise ProviderError("OpenCode is not using a ChatGPT plan sign-in (it may be using an API key).")
+        raise SignInNeeded("OpenCode is not using a ChatGPT plan sign-in (it may be using an API key).")
     token = auth.get("access")
     if not isinstance(token, str) or not token:
         raise ProviderError("OpenCode's ChatGPT sign-in has no access token. Reconnect OpenAI in OpenCode.")
@@ -1954,6 +1960,8 @@ def snapshot(cfg, cache, cached_only=False, force=False):
                 result = {"id": pid, "name": name, "ok": False, "error": msg}
                 if isinstance(err, MissingKey):
                     result["needs_key"] = True
+                if isinstance(err, SignInNeeded):
+                    result["needs_signin"] = True
             # A request that never connected (no network yet after waking, DNS down)
             # didn't reach the provider, so it doesn't start the cooldown either.
             reached = not isinstance(err, urllib.error.URLError) or isinstance(err, urllib.error.HTTPError)

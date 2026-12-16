@@ -536,6 +536,22 @@ class ProviderTests(unittest.TestCase):
             result = needle.snapshot({"codex": {"enabled": True}}, {})
         self.assertFalse(result["providers"][0]["connected"])
 
+    def test_signin_needed_marks_provider_visible(self):
+        fetch = mock.Mock(side_effect=needle.SignInNeeded("No plan sign-in found."))
+        with mock.patch.object(needle, "PROVIDERS", [("claude", "Claude", fetch)]):
+            result = needle.snapshot({"claude": {"enabled": True}}, {})
+        provider = result["providers"][0]
+        self.assertTrue(provider["needs_signin"])
+        self.assertFalse(provider["connected"])
+
+    def test_missing_key_is_not_signin_needed(self):
+        fetch = mock.Mock(side_effect=needle.MissingKey("Add your key in Settings."))
+        with mock.patch.object(needle, "PROVIDERS", [("zai", "z.ai", fetch)]):
+            result = needle.snapshot({"zai": {"enabled": True}}, {})
+        provider = result["providers"][0]
+        self.assertTrue(provider["needs_key"])
+        self.assertNotIn("needs_signin", provider)
+
     def test_stale_usage_remains_connected(self):
         fetch = mock.Mock(side_effect=needle.ProviderError("Temporarily unavailable."))
         cached = {

@@ -182,7 +182,8 @@ PlasmoidItem {
     function shownProviders() {
         var enabled = enabledServices().map(function (s) { return s.id })
         return ((jsonData && jsonData.providers) || []).filter(function (p) {
-            return (p.id === "local" || enabled.indexOf(NL.serviceOf(p)) !== -1) && NL.providerConnected(p)
+            return (p.id === "local" || enabled.indexOf(NL.serviceOf(p)) !== -1)
+                && (NL.providerConnected(p) || p.needs_signin)
         })
     }
 

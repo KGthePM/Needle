@@ -278,7 +278,8 @@ class PineNeedleDesklet extends Desklet.Desklet {
         return all.filter((p) => {
             if (p.id === "local") return true; // needs no setup; the fetcher decides
             const broken = !p.ok || p.error;
-            if (broken && !this.showErrored) return false;
+            // A lost sign-in stays visible: "Claude vanished" reads as a bug in the desklet.
+            if (broken && !p.needs_signin && !this.showErrored) return false;
             return true;
         });
     }
@@ -535,7 +536,7 @@ class PineNeedleDesklet extends Desklet.Desklet {
         const box = new St.BoxLayout({ vertical: true, style_class: "needle-row" });
         const line = new St.BoxLayout({ style_class: "needle-provider-line" });
         line.add(new St.Label({ text: tagFor(p), style_class: "needle-tag" }));
-        line.add(new St.Label({ text: "not set up", style_class: "needle-pct needle-muted" }), { expand: true });
+        line.add(new St.Label({ text: p.needs_signin ? "sign in" : "not set up", style_class: "needle-pct needle-muted" }), { expand: true });
         box.add(line);
         if (p.error) box.add(this._note(p.error, false));
         return box;

@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # <xbar.title>Needle</xbar.title>
-# <xbar.version>v1.24.0</xbar.version>
+# <xbar.version>v1.25.0</xbar.version>
 # <xbar.author>KGthePM</xbar.author>
 # <xbar.desc>Claude, ChatGPT/Codex, Gemini, GitHub Copilot, z.ai and OpenRouter limits at a glance, plus a count of your local AI tokens.</xbar.desc>
 # <xbar.dependencies>python3</xbar.dependencies>
@@ -812,7 +812,7 @@ def main():
     # Local AI needs no setup: it shows once the fetcher has found some local usage.
     providers = [p for p in raw_providers
                  if isinstance(p, dict) and (service_of(p) in enabled or p.get("id") == "local")
-                 and provider_connected(p)]
+                 and (provider_connected(p) or p.get("needs_signin"))]
     render_title(providers, menu_bar_window(config))
     sep()
     if data:

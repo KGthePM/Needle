@@ -477,7 +477,9 @@ function Get-ProviderService {
 function Test-ProviderShown {
     param($Provider, $EnabledIds)
     $id = [string](Get-Value $Provider 'id' '')
-    return ($id -eq 'local' -or (Get-ProviderService $Provider) -in $EnabledIds) -and (Test-ProviderConnected $Provider)
+    # A lost sign-in stays visible with its message instead of the service silently vanishing.
+    return ($id -eq 'local' -or (Get-ProviderService $Provider) -in $EnabledIds)
+        -and ((Test-ProviderConnected $Provider) -or [bool](Get-Value $Provider 'needs_signin' $false))
 }
 
 function Get-Summary {

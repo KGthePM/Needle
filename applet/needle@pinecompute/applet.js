@@ -630,7 +630,8 @@ class AIUsageApplet extends Applet.TextIconApplet {
     _shownProviders() {
         const enabled = this._enabledServices().map((service) => service.id);
         return ((this._data && this._data.providers) || []).filter(
-            (provider) => (provider.id === "local" || enabled.indexOf(serviceOf(provider)) !== -1) && this._providerConnected(provider)
+            (provider) => (provider.id === "local" || enabled.indexOf(serviceOf(provider)) !== -1)
+                && (this._providerConnected(provider) || provider.needs_signin)
         );
     }
 
