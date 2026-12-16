@@ -36,6 +36,10 @@ KEY_SETUP = {
     "openrouter": ("OpenRouter", "https://openrouter.ai/settings/keys",
                    "Paste an OpenRouter key. A management key shows your whole balance; "
                    "a regular key shows that key's own limit."),
+    "anthropic_api": ("Anthropic API", "https://console.anthropic.com/settings/admin-keys",
+                      "Paste an Anthropic Admin API key (it starts with sk-ant-admin). Needle only reads spending."),
+    "openai_api": ("OpenAI API", "https://platform.openai.com/settings/organization/admin-keys",
+                   "Paste an OpenAI Admin API key. Needle only reads spending."),
 }
 SERVICES = (
     ("claude", "Claude"),
@@ -44,6 +48,8 @@ SERVICES = (
     ("openrouter", "OpenRouter"),
     ("gemini", "Gemini"),
     ("copilot", "GitHub Copilot"),
+    ("anthropic_api", "Anthropic API"),
+    ("openai_api", "OpenAI API"),
 )
 SERVICE_NAMES = dict(SERVICES)
 GET_KEY = "__get_key__"
@@ -59,8 +65,19 @@ SIGNATURE_URL = "https://pinecomputenj.com/needle"
 # white), and it ignores sfcolor on symbols, so provider dots are emoji instead.
 INK = {"ok": 32, "warn": 33, "crit": 31, "dim": None}  # green, yellow, red, default text
 DOT = {"claude": "🟠", "codex": "⚫", "zai": "🔵", "openrouter": "🟣", "gemini": "🔷", "copilot": "🟤",
-       "local": "🟢"}
-PANEL_TAG = {"claude": "C", "codex": "O", "zai": "Z", "gemini": "G", "copilot": "P"}
+       "anthropic_api": "🟠", "openai_api": "⚫", "local": "🟢"}
+PANEL_TAG = {"claude": "C", "codex": "O", "zai": "Z", "gemini": "G", "copilot": "P",
+             "anthropic_api": "C$", "openai_api": "O$"}
+
+
+def service_of(p):
+    """Extra accounts of a service (claude:work) belong to that service's settings."""
+    return p.get("service") or p.get("id")
+
+
+def tag_of(p):
+    """The fetcher names each account's letter (C2 for a second Claude); older caches don't."""
+    return p.get("tag") or PANEL_TAG.get(p["id"], p["name"][0])
 PACE_WINDOWS = ("5-hour", "Weekly")
 # Settings > Menu bar shows. SwiftBar cycles through title lines on its own, so
 # "alternate" just prints one line per window.
@@ -289,7 +306,7 @@ def title_text(providers, mode):
         # Each provider is colored on its own, so one low limit doesn't turn the whole title red.
         if lefts:
             worst = min(lefts)
-            text = f"{PANEL_TAG.get(p['id'], p['name'][0])} {'/'.join(str(round(left)) for left in lefts)}%"
+            text = f"{tag_of(p)} {'/'.join(str(round(left)) for left in lefts)}%"
             parts.append(paint(text, level(worst)) if level(worst) != "ok" else text)
         elif p.get("tally"):
             pass  # Local AI isn't a limit, so it stays out of the title; it has its own card.
@@ -361,7 +378,7 @@ def render_provider(p, width):
         render_local(p, width)
         return
     head = p["name"] + (f" {p['plan']}" if p.get("plan") else "")
-    item(f"{DOT.get(p['id'], '⚪')} {head}", size="13", **LIVE)
+    item(f"{DOT.get(service_of(p), '⚪')} {head}", size="13", **LIVE)
 
     for w in p.get("windows", []):
         left = 100 - w["used"]
@@ -482,7 +499,7 @@ def render_update(data):
 def render_refresh(data, enabled):
     """Refresh, with "ignoring cooldowns" as its Option-key alternate."""
     providers = [p for p in (data or {}).get("providers", [])
-                 if isinstance(p, dict) and p.get("id") in enabled]
+                 if isinstance(p, dict) and service_of(p) in enabled]
     # Stays clickable: SwiftBar won't redraw when the cooldown ends, so a disabled row
     # could outlive it. The time tells people a click before then changes nothing.
     label = "Refresh"
@@ -682,7 +699,7 @@ def main():
     provider_map = {p.get("id"): p for p in raw_providers if isinstance(p, dict) and p.get("id")}
     # Local AI needs no setup: it shows once the fetcher has found some local usage.
     providers = [p for p in raw_providers
-                 if isinstance(p, dict) and (p.get("id") in enabled or p.get("id") == "local")
+                 if isinstance(p, dict) and (service_of(p) in enabled or p.get("id") == "local")
                  and provider_connected(p)]
     render_title(providers, menu_bar_window(config))
     sep()

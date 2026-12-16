@@ -177,7 +177,7 @@ PlasmoidItem {
     function shownProviders() {
         var enabled = enabledServices().map(function (s) { return s.id })
         return ((jsonData && jsonData.providers) || []).filter(function (p) {
-            return (p.id === "local" || enabled.indexOf(p.id) !== -1) && NL.providerConnected(p)
+            return (p.id === "local" || enabled.indexOf(NL.serviceOf(p)) !== -1) && NL.providerConnected(p)
         })
     }
 
@@ -198,7 +198,7 @@ PlasmoidItem {
     // Seconds until Refresh would fetch anything new: the soonest provider off cooldown.
     function refreshWait(force) {
         var enabledIds = enabledServices().map(function (s) { return s.id })
-        var providers = ((jsonData && jsonData.providers) || []).filter(function (p) { return enabledIds.indexOf(p.id) !== -1 })
+        var providers = ((jsonData && jsonData.providers) || []).filter(function (p) { return enabledIds.indexOf(NL.serviceOf(p)) !== -1 })
         if (!providers.length) return 0
         var key = force ? "force_refresh_at" : "refresh_at"
         if (providers.some(function (p) { return !p[key] })) return 0
@@ -340,8 +340,8 @@ PlasmoidItem {
 
     function providerColor(id) {
         var dark = (plasmoid.configuration.themeMode || "system") !== "light"
-        if (id === "claude") return "#d97757"
-        if (id === "codex") return "#10a37f"
+        if (id === "claude" || id === "anthropic_api") return "#d97757"
+        if (id === "codex" || id === "openai_api") return "#10a37f"
         if (id === "zai") return dark ? "#5b83ff" : "#4169d8"
         if (id === "openrouter") return dark ? "#9b8cff" : "#725fc7"
         if (id === "gemini") return dark ? "#3bb8dc" : "#1f93b5"
@@ -551,7 +551,7 @@ PlasmoidItem {
 
                         RowLayout {
                             spacing: 8
-                            Rectangle { width: 8; height: 8; radius: 4; color: root.providerColor(p.id) }
+                            Rectangle { width: 8; height: 8; radius: 4; color: root.providerColor(NL.serviceOf(p)) }
                             QQC2.Label { text: p.name; font.bold: true; Layout.fillWidth: true }
                             QQC2.Label { text: p.plan || ""; color: full.tc.muted; visible: !!p.plan
                                          font.pointSize: Kirigami.Theme.smallFont.pointSize }

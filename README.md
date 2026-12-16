@@ -1,6 +1,6 @@
 <h1 align="center">Needle</h1>
 
-<p align="center"><b>See how much of your Claude, ChatGPT/Codex, Gemini, GitHub Copilot, z.ai and OpenRouter limits you have left, right in your panel, menu bar or tray.</b></p>
+<p align="center"><b>See how much of your Claude, ChatGPT/Codex, Gemini, GitHub Copilot, z.ai and OpenRouter limits and your Anthropic and OpenAI API spending you have left, right in your panel, menu bar or tray.</b></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/KGthePM/Needle"></a>
@@ -75,8 +75,26 @@ New installations start empty. Open Needle and choose **Add a service** (on Wind
 - **GitHub Copilot**: nothing to paste. Needle uses a Copilot editor sign-in if one is saved (VS Code, JetBrains, Vim, in `~/.config/github-copilot`, or `%LOCALAPPDATA%\github-copilot` on Windows), otherwise the GitHub CLI's (`gh auth login`). It reads the same monthly quota the Copilot editors show: **Premium requests** on paid plans, and **Chat** and **Completions** on Copilot Free. Unlimited quotas are left out. Set `"credential_source": "editor"` or `"gh"` under `copilot` to use only one of the two.
 - **z.ai**: paste your Coding Plan API key.
 - **OpenRouter**: a management key shows your whole account balance. A regular key shows that key's own spending limit.
+- **Anthropic API** and **OpenAI API**: paste an Admin API key (Anthropic's start with `sk-ant-admin`; create one under your organization's admin keys). Regular API keys can't read spending. Neither company reports how much prepaid credit is left, so Needle adds up what you've spent this calendar month (UTC). Set a monthly budget and it becomes a gauge, like `$42.10 of $50.00`, that turns amber and red like the others and shows as `C$` (Anthropic) or `O$` (OpenAI) in the compact display. Without a budget the card just says what you've spent and stays out of the compact display. Needle never sees or uses your regular API keys.
+
+  ```bash
+  needle --set-budget anthropic_api 50     # or openai_api; "off" removes it
+  ```
 
 Use **Settings** to change a key or remove a service. Removing a keyed service can retain its key for an easier reconnect or delete it. Advanced users can still edit `config.json` directly under `~/.config/needle` on Linux and macOS or `%APPDATA%\Needle` on Windows.
+
+## More than one account
+
+If you have two Claude plans, say a personal Pro and a work Max, Needle can track both. The same works for ChatGPT/Codex, Gemini and GitHub Copilot. Each extra account shows up as its own card, named like **Claude · Work**, and gets the service's letter plus a number in the compact display: `C 58%   C2 40%   O 71%`. Notifications and pace warnings work per account.
+
+Needle still reads sign-ins rather than storing passwords, so each extra account needs its own sign-in on this computer:
+
+- **Claude**: sign in to the second account in its own folder, with `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then add it with `needle --add-account claude Work ~/.claude-work`. When that sign-in expires, Needle asks Claude Code to refresh it using the same folder. On the Mac, Claude Code keeps sign-ins in the Keychain instead of the folder, so extra Claude accounts don't work there yet.
+- **ChatGPT / Codex**: sign in with `CODEX_HOME=~/.codex-work codex`, then `needle --add-account codex Work ~/.codex-work`. Extra accounts read Codex CLI's sign-in only; OpenCode has one active sign-in, which stays the main account.
+- **Gemini**: sign in with `GEMINI_CLI_HOME=~/gemini-work gemini`, then `needle --add-account gemini Work ~/gemini-work/.gemini`.
+- **GitHub Copilot**: add the second GitHub account to the GitHub CLI with `gh auth login`, then `needle --add-account copilot Work your-work-username`.
+
+`needle --remove-account claude Work` removes one. To name the main account too, add `"account_name": "Personal"` to that service's section of `config.json`. Accounts are listed under `accounts` in the same section, so you can also edit them there.
 
 ## Local AI
 
@@ -143,6 +161,8 @@ The Windows flyout and Cinnamon popup support **Light**, **System**, **Dark**, *
 python3 ~/.local/bin/needle --text     # readable summary
 python3 ~/.local/bin/needle --debug    # also prints raw API responses
 python3 ~/.local/bin/needle --update   # install the latest release
+python3 ~/.local/bin/needle --add-account claude Work ~/.claude-work
+python3 ~/.local/bin/needle --set-budget anthropic_api 50
 ```
 
 From the menu, choose **Settings** > **Troubleshooting** > **Debug in Terminal**. On Windows, choose **Settings** > **Debug in terminal** from the tray flyout.

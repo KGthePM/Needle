@@ -21,6 +21,8 @@
 .aiu-dot-openrouter { background-color: #8b7cf6; }
 .aiu-dot-gemini     { background-color: #2aa8cc; }
 .aiu-dot-copilot    { background-color: #d6609f; }
+.aiu-dot-anthropic_api { background-color: #d97757; }
+.aiu-dot-openai_api { background-color: #10a37f; }
 .aiu-dot-local      { background-color: #34c58a; }
 .aiu-good           { color: #34c58a; }
 .aiu-collapse { border-radius: 5px; }

@@ -26,7 +26,7 @@ const BAR_H = 6;
 const SYSTEM_DIM_OPACITY = 190;
 const STALE_ON_OPEN = 300;  // refresh on open if the snapshot is older than this (s)
 const TICK_SECONDS = 15;    // how often an open popup updates its "ago" and countdown text
-const PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P" };
+const PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P", anthropic_api: "C$", openai_api: "O$" };
 const PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 const ALTERNATE_SECONDS = 4; // how long each window stays up when the panel alternates
 const ALTERNATE_TAG = { "5-hour": "5h", weekly: "Wk" };
@@ -70,7 +70,14 @@ const SERVICES = [
     { id: "openrouter", name: "OpenRouter", keyUrl: "https://openrouter.ai/settings/keys" },
     { id: "gemini", name: "Gemini" },
     { id: "copilot", name: "GitHub Copilot" },
+    { id: "anthropic_api", name: "Anthropic API", keyUrl: "https://console.anthropic.com/settings/admin-keys" },
+    { id: "openai_api", name: "OpenAI API", keyUrl: "https://platform.openai.com/settings/organization/admin-keys" },
 ];
+
+// Extra accounts of a service (claude:work) belong to that service's settings.
+const serviceOf = (p) => p.service || p.id;
+// The fetcher names each account's letter (C2 for a second Claude); older caches don't.
+const tagOf = (p) => p.tag || PANEL_TAG[p.id] || p.name[0];
 
 // ------------------------------------------------------------------ helpers
 
@@ -297,7 +304,7 @@ class AIUsageApplet extends Applet.TextIconApplet {
     // Seconds until Refresh would fetch anything new: the soonest provider coming off cooldown.
     _refreshWait(force) {
         const enabledIds = this._enabledServices().map((service) => service.id);
-        const providers = ((this._data && this._data.providers) || []).filter((p) => enabledIds.indexOf(p.id) !== -1);
+        const providers = ((this._data && this._data.providers) || []).filter((p) => enabledIds.indexOf(serviceOf(p)) !== -1);
         if (!providers.length) return 0;
         const key = force ? "force_refresh_at" : "refresh_at";
         if (providers.some((p) => !p[key])) return 0;
@@ -558,7 +565,7 @@ class AIUsageApplet extends Applet.TextIconApplet {
     _shownProviders() {
         const enabled = this._enabledServices().map((service) => service.id);
         return ((this._data && this._data.providers) || []).filter(
-            (provider) => (provider.id === "local" || enabled.indexOf(provider.id) !== -1) && this._providerConnected(provider)
+            (provider) => (provider.id === "local" || enabled.indexOf(serviceOf(provider)) !== -1) && this._providerConnected(provider)
         );
     }
 
@@ -574,7 +581,7 @@ class AIUsageApplet extends Applet.TextIconApplet {
             const lefts = shownLefts(p, mode);
             if (lefts.length) {
                 const shown = lefts.map((left) => Math.round(this.showRemaining ? left : 100 - left));
-                parts.push(`${PANEL_TAG[p.id] || p.name[0]} ${shown.join("/")}%`);
+                parts.push(`${tagOf(p)} ${shown.join("/")}%`);
                 bump(level(Math.min(...lefts)));
             } else if (p.balance && p.balance.remaining !== null && p.balance.remaining !== undefined) {
                 parts.push(`$${Math.round(p.balance.remaining)}`);
@@ -1038,7 +1045,7 @@ class AIUsageApplet extends Applet.TextIconApplet {
         const card = new St.BoxLayout({ vertical: true, style_class: "aiu-card" });
 
         const head = new St.BoxLayout({ style_class: "aiu-card-head" });
-        head.add(new St.Widget({ style_class: `aiu-dot aiu-dot-${p.id}` }), { y_fill: false, y_align: St.Align.MIDDLE });
+        head.add(new St.Widget({ style_class: `aiu-dot aiu-dot-${serviceOf(p)}` }), { y_fill: false, y_align: St.Align.MIDDLE });
         head.add(label(p.name, "aiu-name"), { expand: true, y_fill: false, y_align: St.Align.MIDDLE });
         if (p.plan) head.add(label(p.plan, "aiu-small", true), { y_fill: false, y_align: St.Align.MIDDLE });
 

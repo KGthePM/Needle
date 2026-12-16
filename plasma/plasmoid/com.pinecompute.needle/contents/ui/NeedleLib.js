@@ -4,7 +4,7 @@
 
 .pragma library
 
-var PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P" };
+var PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P", anthropic_api: "C$", openai_api: "O$" };
 var PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 var SERVICES = [
     { id: "claude", name: "Claude" },
@@ -13,6 +13,8 @@ var SERVICES = [
     { id: "openrouter", name: "OpenRouter", keyUrl: "https://openrouter.ai/settings/keys" },
     { id: "gemini", name: "Gemini" },
     { id: "copilot", name: "GitHub Copilot" },
+    { id: "anthropic_api", name: "Anthropic API", keyUrl: "https://console.anthropic.com/settings/admin-keys" },
+    { id: "openai_api", name: "OpenAI API", keyUrl: "https://platform.openai.com/settings/organization/admin-keys" },
 ];
 
 function level(left) {
@@ -142,7 +144,7 @@ function panelText(providers, mode, showRemaining) {
         var lefts = shownLefts(p, mode);
         if (lefts.length) {
             var shown = lefts.map(function (l) { return Math.round(showRemaining ? l : 100 - l); });
-            parts.push((PANEL_TAG[p.id] || (p.name || "?")[0]) + " " + shown.join("/") + "%");
+            parts.push(tagOf(p) + " " + shown.join("/") + "%");
             bump(level(Math.min.apply(null, lefts)));
         } else if (p.balance && p.balance.remaining !== null && p.balance.remaining !== undefined) {
             parts.push("$" + Math.round(p.balance.remaining));
@@ -150,6 +152,16 @@ function panelText(providers, mode, showRemaining) {
         }
     });
     return { text: parts.join("   "), worst: worst };
+}
+
+// Extra accounts of a service (claude:work) belong to that service's settings.
+function serviceOf(p) {
+    return p.service || p.id;
+}
+
+// The fetcher names each account's letter (C2 for a second Claude); older caches don't.
+function tagOf(p) {
+    return p.tag || PANEL_TAG[p.id] || (p.name || "?")[0];
 }
 
 function providerConnected(provider) {

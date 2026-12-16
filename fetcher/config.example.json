@@ -1,8 +1,9 @@
 {
   "claude": {
     "enabled": false,
-    "_note": "Uses your Claude Code sign-in from ~/.claude/.credentials.json. Nothing to paste here.",
-    "show_model_windows": false
+    "_note": "Uses your Claude Code sign-in from ~/.claude/.credentials.json. Nothing to paste here. Extra accounts each point at their own CLAUDE_CONFIG_DIR folder.",
+    "show_model_windows": false,
+    "accounts": []
   },
   "codex": {
     "enabled": false,
@@ -28,6 +29,18 @@
     "enabled": false,
     "_note": "Uses a Copilot editor sign-in, then the GitHub CLI (gh auth login). Nothing to paste here.",
     "credential_source": "auto"
+  },
+  "anthropic_api": {
+    "enabled": false,
+    "_note": "An Admin API key (sk-ant-admin...). Shows this month's spending; monthly_budget in USD makes it a gauge.",
+    "api_key": "",
+    "monthly_budget": 0
+  },
+  "openai_api": {
+    "enabled": false,
+    "_note": "An OpenAI Admin API key. Shows this month's spending; monthly_budget in USD makes it a gauge.",
+    "api_key": "",
+    "monthly_budget": 0
   },
   "local": {
     "enabled": true,

@@ -12,6 +12,10 @@ OpenRouter limits, plus a running count of the tokens you run on local models.
   needle --check-updates  look for a new release now instead of waiting for the daily check
   needle --set-notify on|off  low-limit notifications on the Mac and Windows front ends
   needle --set-mac-menu-bar-window MODE  tightest, 5-hour, weekly, both, alternate or icon
+  needle --add-account SERVICE NAME WHERE  another claude, codex or gemini sign-in folder,
+                                           or a GitHub user for copilot
+  needle --remove-account SERVICE NAME
+  needle --set-budget SERVICE DOLLARS      monthly budget for anthropic_api or openai_api (or off)
 
 Standard library only. Works on Linux, macOS and Windows.
 """
@@ -63,7 +67,7 @@ CACHE_PATH = Path(os.environ.get("NEEDLE_CACHE") or _DEFAULT_CACHE).expanduser()
 # has a 5-minute floor that --force does not bypass. Codex's endpoint is ChatGPT's own
 # backend, so it gets a short floor too.
 COOLDOWN = {"claude": 300, "codex": 300, "zai": 60, "openrouter": 60, "gemini": 300, "copilot": 120,
-            "local": 60}
+            "anthropic_api": 300, "openai_api": 300, "local": 60}
 HARD_FLOOR = {"claude": 300, "codex": 60, "gemini": 60, "copilot": 60}
 
 FIVE_HOURS = 5 * 3600
@@ -199,12 +203,16 @@ def claude_oauths(cfg):
     """Every Claude plan sign-in Needle can find, expired or not."""
     path = Path(cfg.get("credentials_path", "~/.claude/.credentials.json")).expanduser()
     found = [load_json(path, None) if path.exists() else None]
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and not cfg.get("config_dir"):
         # On macOS Claude Code keeps its live sign-in in the login Keychain. A
         # credentials file can also linger there without being refreshed, so
         # read both and prefer whichever expires later.
         found.append(claude_keychain())
     found = [data for data in found if isinstance(data, dict)]
+    if not found and cfg.get("config_dir") and sys.platform == "darwin":
+        # Claude Code on the Mac keeps sign-ins in the Keychain, not in the account's folder.
+        raise ProviderError("Extra Claude accounts need a .credentials.json in their folder, "
+                            "which Claude Code on the Mac doesn't write.")
     if not found:
         raise ProviderError("Not signed in. Run `claude` and log in with your plan.")
     oauths = [data.get("claudeAiOauth") or {} for data in found]
@@ -256,8 +264,9 @@ def claude_cli():
     return None
 
 
-def claude_refresh_path():
-    return CACHE_PATH.with_name("claude-refresh.json")
+def claude_refresh_path(cfg=None):
+    slug = (cfg or {}).get("account_slug")
+    return CACHE_PATH.with_name(f"claude-refresh-{slug}.json" if slug else "claude-refresh.json")
 
 
 def refresh_claude_sign_in(cfg):
@@ -272,6 +281,8 @@ def refresh_claude_sign_in(cfg):
     # Drop sign-ins handed down by a parent app so claude checks its own stored one.
     env = {k: v for k, v in os.environ.items()
            if k not in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    if cfg.get("config_dir"):  # an extra account keeps its sign-in in its own folder
+        env["CLAUDE_CONFIG_DIR"] = str(Path(cfg["config_dir"]).expanduser())
     # Claude Code finds its Keychain item by user name and reports signed out without it.
     if not env.get("USER"):
         try:
@@ -291,7 +302,7 @@ def refresh_claude_sign_in(cfg):
               "expires_before": None if before == float("inf") else before,
               "expires_after": None if after == float("inf") else after}
     try:
-        write_json(claude_refresh_path(), record)
+        write_json(claude_refresh_path(cfg), record)
     except OSError:
         pass
     log(f"--- ran claude auth status to refresh the sign-in: {record}")
@@ -744,7 +755,7 @@ def gemini_project(response):
 
 
 def fetch_gemini(cfg):
-    home = gemini_home()
+    home = Path(cfg["home"]).expanduser() if cfg.get("home") else gemini_home()
     path = Path(cfg.get("credentials_path", home / "oauth_creds.json")).expanduser()
     settings = load_json(home / "settings.json", {})
     selected = ((settings.get("security") or {}).get("auth") or {}).get("selectedType") \
@@ -854,12 +865,13 @@ def gh_cli():
     return next((str(p) for p in extra if p.exists()), None)
 
 
-def gh_token():
+def gh_token(user=None):
     cli = gh_cli()
     if not cli:
         return None
+    args = [cli, "auth", "token", "--hostname", "github.com"] + (["--user", user] if user else [])
     try:
-        out = subprocess.run([cli, "auth", "token", "--hostname", "github.com"], stdin=subprocess.DEVNULL,
+        out = subprocess.run(args, stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=TIMEOUT,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
@@ -877,9 +889,12 @@ def copilot_credentials(cfg):
     if source in ("auto", "editor"):
         found += [(token, "Copilot editor sign-in") for token in copilot_editor_tokens()]
     if source in ("auto", "gh"):
-        token = gh_token()
+        user = cfg.get("github_user")
+        token = gh_token(user)
         if token:
-            found.append((token, "GitHub CLI"))
+            found.append((token, f"GitHub CLI ({user})" if user else "GitHub CLI"))
+        elif user:
+            raise ProviderError(f"The GitHub CLI has no sign-in for {user}. Run `gh auth login` as {user}.")
     unique = []
     for token, name in found:
         if token not in (t for t, _ in unique):
@@ -961,6 +976,89 @@ def fetch_copilot(cfg):
     if not windows:
         raise ResponseError("Copilot reports no limited quotas for this account.")
     return {"plan": copilot_plan(data), "source": source, "windows": windows}
+
+
+# ----------------------------------------------------------------- API spend
+#
+# Anthropic and OpenAI don't report how much prepaid API credit is left, only what was
+# spent, and only to an Admin API key. Needle adds up this calendar month's spend (UTC)
+# and, when a monthly budget is set, shows it as a gauge that empties as you spend.
+
+def month_bounds(now=None):
+    """Start of this UTC month and start of the next one, as epoch seconds."""
+    now = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = start.replace(year=start.year + 1, month=1) if start.month == 12 else start.replace(month=start.month + 1)
+    return start.timestamp(), end.timestamp()
+
+
+def spend_result(spent, cfg):
+    spent = round(spent, 2)
+    budget = cfg.get("monthly_budget")
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget <= 0:
+        return {"balance": {"label": "Spent this month", "remaining": None, "total": None, "spent": spent}}
+    start, end = month_bounds()
+    return {"windows": [window("Monthly budget", 100 * spent / budget, end, end - start,
+                               f"${spent:,.2f} of ${budget:,.2f}")]}
+
+
+def paged(url, headers, cursor_param="page"):
+    """Every page of a cost report that pages with has_more and next_page."""
+    pages, page = [], None
+    for _ in range(20):
+        sep = "&" if "?" in url else "?"
+        body = http_get(f"{url}{sep}{cursor_param}={page}" if page else url, headers)
+        pages.append(body)
+        page = body.get("next_page")
+        if not body.get("has_more") or not page:
+            break
+    return pages
+
+
+def fetch_anthropic_api(cfg):
+    key = os.environ.get("ANTHROPIC_ADMIN_KEY") or cfg.get("api_key")
+    if not key:
+        raise MissingKey("Add an Anthropic Admin API key in Settings.")
+    if not key.startswith("sk-ant-admin"):
+        raise ProviderError("This needs an Admin API key (it starts with sk-ant-admin). Regular keys can't read spending.")
+    start, _ = month_bounds()
+    since = datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        pages = paged(f"https://api.anthropic.com/v1/organizations/cost_report?starting_at={since}&bucket_width=1d&limit=31",
+                      {"x-api-key": key, "anthropic-version": "2023-06-01", "User-Agent": f"needle/{VERSION}"})
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            raise ResponseError("Anthropic rejected this Admin API key. Check it in Settings.") from None
+        raise
+    cents = 0.0
+    for body in pages:
+        for bucket in body.get("data") or []:
+            for row in bucket.get("results") or []:
+                if str(row.get("currency", "USD")).upper() == "USD":
+                    cents += float(row.get("amount") or 0)  # a decimal string in cents
+    return spend_result(cents / 100, cfg)
+
+
+def fetch_openai_api(cfg):
+    key = os.environ.get("OPENAI_ADMIN_KEY") or cfg.get("api_key")
+    if not key:
+        raise MissingKey("Add an OpenAI Admin API key in Settings.")
+    start, _ = month_bounds()
+    try:
+        pages = paged(f"https://api.openai.com/v1/organization/costs?start_time={int(start)}&bucket_width=1d&limit=31",
+                      {"Authorization": f"Bearer {key}", "User-Agent": f"needle/{VERSION}"})
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            raise ResponseError("OpenAI rejected this key. Spending needs an Admin API key.") from None
+        raise
+    dollars = 0.0
+    for body in pages:
+        for bucket in body.get("data") or []:
+            for row in bucket.get("results") or []:
+                amount = row.get("amount") or {}
+                if str(amount.get("currency", "usd")).lower() == "usd":
+                    dollars += float(amount.get("value") or 0)
+    return spend_result(dollars, cfg)
 
 
 # ----------------------------------------------------------------- local AI
@@ -1291,11 +1389,19 @@ PROVIDERS = [
     ("openrouter", "OpenRouter", fetch_openrouter),
     ("gemini", "Gemini", fetch_gemini),
     ("copilot", "GitHub Copilot", fetch_copilot),
+    ("anthropic_api", "Anthropic API", fetch_anthropic_api),
+    ("openai_api", "OpenAI API", fetch_openai_api),
     ("local", "Local AI", fetch_local),
 ]
 SIGN_IN_PROVIDERS = {"claude", "codex", "gemini", "copilot", "local"}  # need no key from the config file
 PROVIDER_IDS = {provider[0] for provider in PROVIDERS}
-KEY_PROVIDERS = {"zai", "openrouter"}
+KEY_PROVIDERS = {"zai", "openrouter", "anthropic_api", "openai_api"}
+BUDGET_PROVIDERS = {"anthropic_api", "openai_api"}
+# The compact display's letter for each service. Extra accounts add a number: C2, C3.
+TAGS = {"claude": "C", "codex": "O", "zai": "Z", "gemini": "G", "copilot": "P",
+        "anthropic_api": "C$", "openai_api": "O$"}
+# Services that can read more than one sign-in, and the account setting that says where.
+ACCOUNT_FIELDS = {"claude": "dir", "codex": "dir", "gemini": "dir", "copilot": "github_user"}
 DEFAULT_ON = {"local"}  # reads local files only, so it needs no setup
 TRAY_HOVER_PERCENTAGE_MODES = {"hourly", "weekly", "both"}
 MAC_MENU_BAR_WINDOWS = {"tightest", "5-hour", "weekly", "both", "alternate", "icon"}
@@ -1318,6 +1424,61 @@ WINDOWS_THEME_COLOR_ROLES = {
     "openrouter",
 }
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def account_slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-") or "account"
+
+
+def account_config(service, section, account):
+    """Settings for one extra account: the service's own settings, pointed at that
+    account's sign-in folder (or GitHub user) instead of the default one."""
+    cfg = {k: v for k, v in section.items() if k not in ("accounts", "account_name")}
+    where = str(account[ACCOUNT_FIELDS[service]])
+    folder = Path(where).expanduser()
+    if service == "claude":
+        cfg.update(config_dir=where, credentials_path=str(folder / ".credentials.json"))
+    elif service == "codex":
+        cfg.update(credential_source="codex", auth_path=str(folder / "auth.json"))
+        cfg.pop("opencode_auth_path", None)
+    elif service == "gemini":
+        cfg.update(home=where, credentials_path=str(folder / "oauth_creds.json"))
+    elif service == "copilot":
+        cfg.update(credential_source="gh", github_user=where)
+    return cfg
+
+
+def expand_providers(cfg):
+    """One (id, name, service, fetch, settings, tag) entry for every account to read.
+
+    A service's own section is its first account. Extra accounts listed under
+    "accounts" get ids like claude:work, a name like "Claude · Work" and a tag like C2.
+    """
+    out = []
+    for pid, name, fetch in PROVIDERS:
+        pcfg = cfg.get(pid, {} if pid in DEFAULT_ON else None)
+        if not isinstance(pcfg, dict) or not pcfg.get("enabled", True):
+            continue
+        own = pcfg.get("account_name")
+        out.append((pid, f"{name} · {own}" if own else name, pid, fetch, pcfg, TAGS.get(pid)))
+        accounts = pcfg.get("accounts") if pid in ACCOUNT_FIELDS else None
+        if not isinstance(accounts, list):
+            continue
+        used, number = {pid}, 1
+        for account in accounts:
+            if not isinstance(account, dict) or not account.get(ACCOUNT_FIELDS[pid]) \
+                    or account.get("enabled") is False:
+                continue
+            number += 1
+            label = str(account.get("name") or f"Account {number}")
+            aid = base = f"{pid}:{account_slug(label)}"
+            while aid in used:
+                aid = f"{base}-{len(used)}"
+            used.add(aid)
+            acfg = account_config(pid, pcfg, account)
+            acfg["account_slug"] = aid.replace(":", "-")
+            out.append((aid, f"{name} · {label}", pid, fetch, acfg, f"{TAGS[pid]}{number}"))
+    return out
 
 
 def load_config_for_update():
@@ -1351,6 +1512,59 @@ def configure_service(provider, enabled=None, api_key=None, clear_key=False):
         section["enabled"] = True
     if clear_key:
         section.pop("api_key", None)
+    write_json(CONFIG_PATH, cfg)
+
+
+def configure_account(service, name, where=None):
+    """Add (where given) or remove (where None) an extra account of a sign-in service."""
+    if service not in ACCOUNT_FIELDS:
+        raise ValueError(f"{service} doesn't support extra accounts. Use one of: {', '.join(sorted(ACCOUNT_FIELDS))}.")
+    name = str(name).strip()
+    if not name:
+        raise ValueError("The account needs a name.")
+    cfg = load_config_for_update()
+    section = cfg.get(service)
+    if not isinstance(section, dict):
+        section = {"enabled": True}
+        cfg[service] = section
+    accounts = [a for a in section.get("accounts") or [] if isinstance(a, dict)]
+    same = [a for a in accounts if account_slug(a.get("name", "")) == account_slug(name)]
+    if where is None:
+        if not same:
+            raise ValueError(f"No {service} account named {name}.")
+        accounts = [a for a in accounts if a not in same]
+    else:
+        field = ACCOUNT_FIELDS[service]
+        if field == "dir" and not Path(where).expanduser().is_dir():
+            raise ValueError(f"{where} is not a folder.")
+        entry = {"name": name, field: where}
+        accounts = [entry if a in same else a for a in accounts] if same else accounts + [entry]
+    if accounts:
+        section["accounts"] = accounts
+    else:
+        section.pop("accounts", None)
+    write_json(CONFIG_PATH, cfg)
+
+
+def configure_budget(service, amount):
+    """Monthly budget in USD for an API spend service; 0 or off removes it."""
+    if service not in BUDGET_PROVIDERS:
+        raise ValueError(f"Budgets apply to {' and '.join(sorted(BUDGET_PROVIDERS))}.")
+    try:
+        value = 0.0 if str(amount).lower() == "off" else float(str(amount).lstrip("$").replace(",", ""))
+    except ValueError:
+        raise ValueError("The budget must be an amount in dollars, like 50, or off.") from None
+    if value < 0:
+        raise ValueError("The budget can't be negative.")
+    cfg = load_config_for_update()
+    section = cfg.get(service)
+    if not isinstance(section, dict):
+        section = {}
+        cfg[service] = section
+    if value:
+        section["monthly_budget"] = value
+    else:
+        section.pop("monthly_budget", None)
     write_json(CONFIG_PATH, cfg)
 
 
@@ -1437,6 +1651,26 @@ def configure_windows_custom_theme(palette):
 
 def run_config_command(argv):
     """Handle service mutations. Return None when argv is a normal fetch command."""
+    usage = {"--add-account": (3, "--add-account SERVICE NAME FOLDER-or-GITHUB-USER"),
+             "--remove-account": (2, "--remove-account SERVICE NAME"),
+             "--set-budget": (2, "--set-budget SERVICE DOLLARS-or-off")}
+    for flag, (count, text) in usage.items():
+        if flag in argv:
+            args = argv[argv.index(flag) + 1:][:count]
+            if len(args) != count:
+                print(f"Usage: needle {text}", file=sys.stderr)
+                return 2
+            try:
+                if flag == "--add-account":
+                    configure_account(*args)
+                elif flag == "--remove-account":
+                    configure_account(*args, where=None)
+                else:
+                    configure_budget(*args)
+            except (OSError, ValueError) as err:
+                print(str(err), file=sys.stderr)
+                return 2
+            return 0
     commands = {
         "--enable-service": "enable",
         "--disable-service": "disable",
@@ -1685,9 +1919,9 @@ def next_refresh_at(provider, force=False):
     Cooldown counts from the last attempt, successful or not, so a 429 is never retried
     right away. Errors with no data (e.g. a missing key) only wait the hard floor.
     """
-    pid = provider["id"]
+    pid = provider.get("service") or provider["id"]
     last_try = max(provider.get("fetched_at", 0), provider.get("attempted_at", 0))
-    floor = HARD_FLOOR.get(pid, 0) if (force or not provider.get("ok")) else COOLDOWN[pid]
+    floor = HARD_FLOOR.get(pid, 0) if (force or not provider.get("ok")) else COOLDOWN.get(pid, 60)
     return last_try + floor
 
 
@@ -1696,10 +1930,9 @@ def snapshot(cfg, cache, cached_only=False, force=False):
     now = time.time()
     out = []
     announced_milestones = set()
-    for pid, name, fetch in PROVIDERS:
-        pcfg = cfg.get(pid, {} if pid in DEFAULT_ON else None)
-        if not isinstance(pcfg, dict) or not pcfg.get("enabled", True):
-            continue
+    meta = {}
+    for pid, name, service, fetch, pcfg, tag in expand_providers(cfg):
+        meta[pid] = {"name": name, "service": service, **({"tag": tag} if tag else {})}
         prev = previous.get(pid)
         if cached_only:
             out.append(prev or {"id": pid, "name": name, "ok": False, "error": "No data yet. Press Refresh."})
@@ -1728,6 +1961,7 @@ def snapshot(cfg, cache, cached_only=False, force=False):
                 result["attempted_at"] = now
         out.append(result)
     for provider in out:
+        provider.update(meta.get(provider["id"], {}))  # cached entries may predate a rename
         # A service belongs in the usage view once it has produced usable data.
         # Cached data keeps it connected during temporary refresh failures.
         provider["connected"] = bool(provider.get("windows") or provider.get("balance")
@@ -1870,7 +2104,7 @@ def main(argv):
         result = snapshot(cfg, cache, cached_only=cache_only, force="--force" in argv)
         if config_error:
             for provider in result["providers"]:
-                if provider["id"] not in SIGN_IN_PROVIDERS and not provider.get("windows") \
+                if provider.get("service", provider["id"]) not in SIGN_IN_PROVIDERS and not provider.get("windows") \
                         and not provider.get("balance"):
                     provider["error"] = config_error
         result["update_check"] = check_update(cfg, cache, cached_only=cache_only,

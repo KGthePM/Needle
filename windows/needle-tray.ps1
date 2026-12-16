@@ -351,7 +351,7 @@ function Get-RefreshWait {
     $key = if ($SkipCooldowns) { 'force_refresh_at' } else { 'refresh_at' }
     $times = @(
         foreach ($provider in @(Get-Value $script:Data 'providers' @())) {
-            if ([string](Get-Value $provider 'id' '') -in $enabledIds) { [double](Get-Value $provider $key 0) }
+            if ((Get-ProviderService $provider) -in $enabledIds) { [double](Get-Value $provider $key 0) }
         }
     )
     if ($times.Count -eq 0 -or $times -contains 0) { return 0 }
@@ -466,15 +466,23 @@ function Format-Compact {
 }
 
 # Local AI needs no setup: it shows once the fetcher has found some local usage.
+# Extra accounts of a service (claude:work) belong to that service's settings.
+function Get-ProviderService {
+    param($Provider)
+    $service = [string](Get-Value $Provider 'service' '')
+    if ($service) { return $service }
+    return [string](Get-Value $Provider 'id' '')
+}
+
 function Test-ProviderShown {
     param($Provider, $EnabledIds)
     $id = [string](Get-Value $Provider 'id' '')
-    return ($id -eq 'local' -or $id -in $EnabledIds) -and (Test-ProviderConnected $Provider)
+    return ($id -eq 'local' -or (Get-ProviderService $Provider) -in $EnabledIds) -and (Test-ProviderConnected $Provider)
 }
 
 function Get-Summary {
     param($Data)
-    $tags = @{ claude = 'C'; codex = 'O'; zai = 'Z'; gemini = 'G'; copilot = 'P' }
+    $tags = @{ claude = 'C'; codex = 'O'; zai = 'Z'; gemini = 'G'; copilot = 'P'; anthropic_api = 'C$'; openai_api = 'O$' }
     $parts = @()
     $config = Get-Config
     $enabledIds = @(Get-EnabledServiceIds $config)
@@ -484,7 +492,9 @@ function Get-Summary {
         if (-not (Test-ProviderShown $provider $enabledIds)) { continue }
         # Local AI isn't a limit, so it stays out of the hover text; it has its own card.
         if (Get-Value $provider 'tally') { continue }
-        $tag = if ($tags.ContainsKey($providerId)) { $tags[$providerId] } else { ([string](Get-Value $provider 'name' '?')).Substring(0, 1) }
+        # The fetcher names each account's letter (C2 for a second Claude); older caches don't.
+        $tag = [string](Get-Value $provider 'tag' '')
+        if (-not $tag) { $tag = if ($tags.ContainsKey($providerId)) { $tags[$providerId] } else { ([string](Get-Value $provider 'name' '?')).Substring(0, 1) } }
         $windowLabels = switch ($mode) {
             'hourly' { @('5-hour') }
             'weekly' { @('Weekly') }
@@ -541,8 +551,7 @@ function Get-LowestLeft {
     $values = @()
     $enabledIds = @(Get-EnabledServiceIds (Get-Config))
     foreach ($provider in @(Get-Value $Data 'providers' @())) {
-        $providerId = [string](Get-Value $provider 'id' '')
-        if ($providerId -notin $enabledIds -or -not (Test-ProviderConnected $provider)) { continue }
+        if ((Get-ProviderService $provider) -notin $enabledIds -or -not (Test-ProviderConnected $provider)) { continue }
         $left = Get-BindingLeft $provider
         if ($null -ne $left) { $values += [double]$left }
         $balance = Get-Value $provider 'balance'
@@ -600,7 +609,9 @@ $script:Services = @(
     [pscustomobject]@{ Id = 'zai'; Name = 'z.ai'; Description = 'Coding Plan usage from an API key.'; Keyed = $true; KeyUrl = 'https://z.ai/manage-apikey/apikey-list'; KeyHint = 'Paste your z.ai Coding Plan API key.' },
     [pscustomobject]@{ Id = 'openrouter'; Name = 'OpenRouter'; Description = 'Account balance or per-key spending limit.'; Keyed = $true; KeyUrl = 'https://openrouter.ai/settings/keys'; KeyHint = 'Paste an OpenRouter key. A management key shows your whole balance; a regular key shows that key''s own limit.' },
     [pscustomobject]@{ Id = 'gemini'; Name = 'Gemini'; Description = 'Uses your Gemini CLI sign-in.'; Keyed = $false; KeyUrl = ''; KeyHint = '' },
-    [pscustomobject]@{ Id = 'copilot'; Name = 'GitHub Copilot'; Description = 'Uses your GitHub CLI or Copilot editor sign-in.'; Keyed = $false; KeyUrl = ''; KeyHint = '' }
+    [pscustomobject]@{ Id = 'copilot'; Name = 'GitHub Copilot'; Description = 'Uses your GitHub CLI or Copilot editor sign-in.'; Keyed = $false; KeyUrl = ''; KeyHint = '' },
+    [pscustomobject]@{ Id = 'anthropic_api'; Name = 'Anthropic API'; Description = 'This month''s API spending from an Admin API key.'; Keyed = $true; KeyUrl = 'https://console.anthropic.com/settings/admin-keys'; KeyHint = 'Paste an Anthropic Admin API key (it starts with sk-ant-admin). Needle only reads spending.' },
+    [pscustomobject]@{ Id = 'openai_api'; Name = 'OpenAI API'; Description = 'This month''s API spending from an Admin API key.'; Keyed = $true; KeyUrl = 'https://platform.openai.com/settings/organization/admin-keys'; KeyHint = 'Paste an OpenAI Admin API key. Needle only reads spending.' }
 )
 $script:ThemePalette = Get-ThemePalette 'system'
 
@@ -1205,6 +1216,8 @@ function Render-UsageView {
         # Not part of the editable palette, so custom palettes saved before these services stay valid.
         gemini = [Drawing.ColorTranslator]::FromHtml('#2AA8CC')
         copilot = [Drawing.ColorTranslator]::FromHtml('#D6609F')
+        anthropic_api = Get-ThemeColor 'claude'
+        openai_api = Get-ThemeColor 'codex'
         local = Get-ThemeColor 'success'
     }
     $providers = @()
@@ -1242,7 +1255,8 @@ function Render-UsageView {
         $id = [string](Get-Value $provider 'id' '')
         $name = [string](Get-Value $provider 'name' $id)
         $plan = [string](Get-Value $provider 'plan' '')
-        $color = if ($providerColors.ContainsKey($id)) { $providerColors[$id] } else { Get-ThemeColor 'muted' }
+        $service = Get-ProviderService $provider
+        $color = if ($providerColors.ContainsKey($service)) { $providerColors[$service] } else { Get-ThemeColor 'muted' }
         $title = if ($plan) { "$name ($plan)" } else { $name }
         $dot = [Windows.Forms.Panel]::new()
         $dot.Location = [Drawing.Point]::new(17, $script:RenderY + 4)
@@ -1787,7 +1801,7 @@ function Update-Alerts {
     $back = @()
     foreach ($provider in @(Get-Value $script:Data 'providers' @())) {
         $id = [string](Get-Value $provider 'id' '')
-        if ($id -notin $enabledIds -or -not (Test-ProviderConnected $provider)) { continue }
+        if ((Get-ProviderService $provider) -notin $enabledIds -or -not (Test-ProviderConnected $provider)) { continue }
         $left = Get-BindingLeft $provider
         if ($null -eq $left) { continue }
         $lefts[$id] = $left

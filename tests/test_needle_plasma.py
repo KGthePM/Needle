@@ -69,6 +69,23 @@ class NeedleLibTests(unittest.TestCase):
         self.assertFalse(self.call("hasPaceWindow(" + json.dumps(providers[0]) + ")"))
 
     @unittest.skipUnless(NODE, "node is not installed")
+    def test_extra_accounts_and_api_budgets_in_panel(self):
+        providers = [
+            {"id": "claude", "service": "claude", "tag": "C", "name": "Claude", "windows": [
+                {"label": "5-hour", "used": 42.0}, {"label": "Weekly", "used": 10.0}]},
+            {"id": "claude:work", "service": "claude", "tag": "C2", "name": "Claude · Work", "windows": [
+                {"label": "5-hour", "used": 60.0}, {"label": "Weekly", "used": 20.0}]},
+            {"id": "anthropic_api", "service": "anthropic_api", "tag": "C$", "name": "Anthropic API", "windows": [
+                {"label": "Monthly budget", "used": 16.0, "window_seconds": 2678400}]},
+            {"id": "openai_api", "name": "OpenAI API", "balance": {"label": "Spent this month",
+                                                                  "remaining": None, "spent": 4.0}},
+        ]
+        r = self.call("panelText(" + json.dumps(providers) + ", 'tightest', true)")
+        self.assertEqual(r["text"], "C 58%   C2 40%   C$ 84%")
+        self.assertEqual(self.call("serviceOf(" + json.dumps(providers[1]) + ")"), "claude")
+        self.assertEqual(self.call("tagOf({id: 'openai_api', name: 'OpenAI API'})"), "O$")
+
+    @unittest.skipUnless(NODE, "node is not installed")
     def test_windows_without_length_stay_out_of_the_panel(self):
         # z.ai's tool-call count has no window length and never decided the panel number.
         p = {"id": "x", "name": "X", "windows": [{"label": "Tool calls", "used": 99.0, "window_seconds": None}]}

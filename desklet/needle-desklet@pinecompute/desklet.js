@@ -21,7 +21,7 @@ const FETCHER = GLib.build_filenamev([HOME, ".local", "bin", "needle"]);
 const CONFIG = GLib.getenv("NEEDLE_CONFIG") || GLib.build_filenamev([GLib.get_user_config_dir(), "needle", "config.json"]);
 
 // Panel-convention constants, mirrored from applet.js — do not drift.
-const PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P" };
+const PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P", anthropic_api: "C$", openai_api: "O$" };
 const PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 const SIGNATURE = "PineNeedle";
 
@@ -133,7 +133,7 @@ function bindingLeft(p) {
 }
 
 function tagFor(p) {
-    return PANEL_TAG[p.id] || p.name[0];
+    return p.tag || PANEL_TAG[p.id] || p.name[0]; // the fetcher names C2 for a second Claude
 }
 
 class PineNeedleDesklet extends Desklet.Desklet {
@@ -462,7 +462,7 @@ class PineNeedleDesklet extends Desklet.Desklet {
         const box = new St.BoxLayout({ vertical: true, style_class: "needle-row" });
         if (!p.ok || p.error) box.add(this._note(p.error || "Not working — try Refresh.", true));
         const head = new St.BoxLayout({ style_class: "needle-provider-line" });
-        head.add(new St.Label({ text: tagFor(p), style_class: `needle-tag needle-tag-${p.id}` }));
+        head.add(new St.Label({ text: tagFor(p), style_class: `needle-tag needle-tag-${p.service || p.id}` }));
         head.add(new St.Label({ text: p.name + (p.plan ? ` · ${p.plan}` : ""), style_class: "needle-name" }), { expand: true });
         box.add(head);
 
