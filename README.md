@@ -1,4 +1,40 @@
-# Needle
+<h1 align="center">Needle</h1>
+
+<p align="center"><b>See how much of your Claude, ChatGPT/Codex, z.ai and OpenRouter limits you have left, right in your panel, menu bar or tray.</b></p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/KGthePM/Needle"></a>
+  <a href="https://github.com/KGthePM/Needle/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/KGthePM/Needle"></a>
+  <img alt="Linux Mint, KDE Plasma, macOS, Windows" src="https://img.shields.io/badge/platforms-Mint%20%7C%20KDE%20%7C%20macOS%20%7C%20Windows-2ea44f">
+  <img alt="Python 3, standard library only" src="https://img.shields.io/badge/python-3%20%C2%B7%20stdlib%20only-3776AB">
+  <a href="https://github.com/KGthePM/Needle/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/KGthePM/Needle?style=social"></a>
+</p>
+
+<p align="center"><img src="docs/needle-demo.gif" alt="Needle demo" width="376"></p>
+
+- **One glance:** `C 58%   G 71%   Z 82%   $14`, amber under 30%, red under 10%, with a desktop notification when a limit runs low.
+- **Pace warnings:** "At this pace it runs out around 3:40 PM, 1h 20m before it resets."
+- **Nothing to paste for Claude or ChatGPT:** it reuses your existing Claude Code and OpenCode/Codex sign-ins.
+- **Local AI tally:** counts the tokens you run on Ollama and what they'd have cost on a hosted API.
+- **Free and open source (MIT)**, one shared fetcher, Python standard library only.
+
+## Quick install
+
+```bash
+git clone https://github.com/KGthePM/Needle.git && cd Needle
+./install.sh                    # Linux Mint (Cinnamon applet)
+./plasma/install-plasma.sh      # KDE Plasma 6
+cd mac && ./install-mac.sh      # macOS (SwiftBar)
+```
+
+```powershell
+# Windows, from PowerShell in the cloned folder
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\install-windows.ps1
+```
+
+Then add the Needle widget to your panel. Step-by-step setup for each platform is below.
+
+---
 
 A PineCompute project, signed [PineNeedle](https://pinecomputenj.com/needle).
 
