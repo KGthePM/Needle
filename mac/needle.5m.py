@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 # <xbar.title>Needle</xbar.title>
-# <xbar.version>v1.23.0</xbar.version>
+# <xbar.version>v1.24.0</xbar.version>
 # <xbar.author>KGthePM</xbar.author>
-# <xbar.desc>Claude, ChatGPT/Codex, z.ai and OpenRouter limits at a glance, plus a count of your local AI tokens.</xbar.desc>
+# <xbar.desc>Claude, ChatGPT/Codex, Gemini, GitHub Copilot, z.ai and OpenRouter limits at a glance, plus a count of your local AI tokens.</xbar.desc>
 # <xbar.dependencies>python3</xbar.dependencies>
 # <swiftbar.hideAbout>true</swiftbar.hideAbout>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
@@ -42,6 +42,8 @@ SERVICES = (
     ("codex", "ChatGPT / Codex"),
     ("zai", "z.ai"),
     ("openrouter", "OpenRouter"),
+    ("gemini", "Gemini"),
+    ("copilot", "GitHub Copilot"),
 )
 SERVICE_NAMES = dict(SERVICES)
 GET_KEY = "__get_key__"
@@ -56,8 +58,9 @@ SIGNATURE_URL = "https://pinecomputenj.com/needle"
 # SwiftBar on macOS 26 only renders the basic 8 ANSI colors (24-bit codes come out
 # white), and it ignores sfcolor on symbols, so provider dots are emoji instead.
 INK = {"ok": 32, "warn": 33, "crit": 31, "dim": None}  # green, yellow, red, default text
-DOT = {"claude": "🟠", "codex": "⚫", "zai": "🔵", "openrouter": "🟣", "local": "🟢"}
-PANEL_TAG = {"claude": "C", "codex": "G", "zai": "Z"}
+DOT = {"claude": "🟠", "codex": "⚫", "zai": "🔵", "openrouter": "🟣", "gemini": "🔷", "copilot": "🟤",
+       "local": "🟢"}
+PANEL_TAG = {"claude": "C", "codex": "G", "zai": "Z", "gemini": "M", "copilot": "P"}
 PACE_WINDOWS = ("5-hour", "Weekly")
 # Settings > Menu bar shows. SwiftBar cycles through title lines on its own, so
 # "alternate" just prints one line per window.
@@ -168,8 +171,20 @@ def bar(frac, ink):
     return paint("█" * filled, ink) + paint("░" * (CELLS - filled), "dim")
 
 
+def limit_windows(p):
+    """A provider's 5-hour and weekly windows, or for services with other limits
+    (Gemini's daily, Copilot's monthly) every window with a length."""
+    ws = p.get("windows", [])
+    pace = [w for w in ws if w["label"] in PACE_WINDOWS]
+    return pace or [w for w in ws if w.get("window_seconds")]
+
+
+def has_pace_window(p):
+    return any(w["label"] in PACE_WINDOWS for w in p.get("windows", []))
+
+
 def binding_left(p):
-    ws = [w for w in p.get("windows", []) if w["label"] in PACE_WINDOWS]
+    ws = limit_windows(p)
     return min(100 - w["used"] for w in ws) if ws else None
 
 
@@ -178,7 +193,8 @@ def shown_lefts(p, mode):
     chosen window (a plan with only a weekly limit) shows its tightest one instead."""
     pace = {w["label"]: 100 - w["used"] for w in p.get("windows", []) if w["label"] in PACE_WINDOWS}
     if not pace:
-        return []
+        left = binding_left(p)  # daily or monthly limits: always the tightest one
+        return [] if left is None else [left]
     if mode == "both":
         return [pace[label] for label in PACE_WINDOWS if label in pace]
     label = {"5-hour": "5-hour", "weekly": "Weekly"}.get(mode)
@@ -244,7 +260,7 @@ def render_title(providers, mode="tightest"):
     # The icon's needle always follows the tightest limit, whichever window the text shows.
     lowest = min(filter(lambda left: left is not None, map(tightest_left, providers)), default=None)
     # With nothing that has a 5-hour or weekly window, both lines would match, so show one.
-    if mode == "alternate" and any(binding_left(p) is not None for p in providers):
+    if mode == "alternate" and any(has_pace_window(p) for p in providers):
         for window, tag in ALTERNATE_TAG.items():
             item(f"{tag}  {title_text(providers, window)}", sfimage=gauge_symbol(lowest), ansi=True)
         return

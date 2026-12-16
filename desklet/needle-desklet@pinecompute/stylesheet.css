@@ -52,6 +52,8 @@
 .needle-tag-codex      { color: #10a37f; }
 .needle-tag-zai        { color: #5b83ff; }
 .needle-tag-openrouter { color: #9b8cff; }
+.needle-tag-gemini     { color: #3bb8dc; }
+.needle-tag-copilot    { color: #e07ab0; }
 .needle-tag-local      { color: #34c58a; }
 
 .needle-name { font-size: 0.95em; }

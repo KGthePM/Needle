@@ -52,6 +52,29 @@ class NeedleLibTests(unittest.TestCase):
         self.assertEqual(self.call("duration(59)"), "1m")
 
     @unittest.skipUnless(NODE, "node is not installed")
+    def test_panel_text_daily_and_monthly_limits(self):
+        # Gemini's daily and Copilot's monthly windows show their tightest one in every mode.
+        providers = [
+            {"id": "gemini", "name": "Gemini", "windows": [
+                {"label": "2.5 Pro", "used": 40.0, "window_seconds": 86400},
+                {"label": "2.5 Flash", "used": 10.0, "window_seconds": 86400}]},
+            {"id": "copilot", "name": "GitHub Copilot", "windows": [
+                {"label": "Premium requests", "used": 95.0, "window_seconds": 2678400}]},
+        ]
+        for mode in ("tightest", "5-hour", "weekly", "both"):
+            r = self.call("panelText(" + json.dumps(providers) + ", '" + mode + "', true)")
+            self.assertEqual(r["text"], "M 60%   P 5%")
+            self.assertEqual(r["worst"], "crit")
+        self.assertEqual(self.call("bindingLeft(" + json.dumps(providers[1]) + ")"), 5)
+        self.assertFalse(self.call("hasPaceWindow(" + json.dumps(providers[0]) + ")"))
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_windows_without_length_stay_out_of_the_panel(self):
+        # z.ai's tool-call count has no window length and never decided the panel number.
+        p = {"id": "x", "name": "X", "windows": [{"label": "Tool calls", "used": 99.0, "window_seconds": None}]}
+        self.assertEqual(self.call("panelText(" + json.dumps([p]) + ", 'tightest', true)")["text"], "")
+
+    @unittest.skipUnless(NODE, "node is not installed")
     def test_panel_text_tightest(self):
         providers = [{"id": "claude", "name": "Claude", "windows": [
             {"label": "5-hour", "used": 42.0},

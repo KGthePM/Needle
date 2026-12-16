@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-needle: one JSON snapshot of your Claude, ChatGPT/Codex, z.ai and OpenRouter limits,
-plus a running count of the tokens you run on local models.
+needle: one JSON snapshot of your Claude, ChatGPT/Codex, Gemini, GitHub Copilot, z.ai and
+OpenRouter limits, plus a running count of the tokens you run on local models.
 
   needle            refresh (respects per-provider cooldowns), print JSON
   needle --text     same, but a readable table for the terminal
@@ -36,7 +36,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 TIMEOUT = 10
 
 
@@ -62,8 +62,9 @@ CACHE_PATH = Path(os.environ.get("NEEDLE_CACHE") or _DEFAULT_CACHE).expanduser()
 # hard if polled too often (and that backoff can hit Claude Code itself), so Claude
 # has a 5-minute floor that --force does not bypass. Codex's endpoint is ChatGPT's own
 # backend, so it gets a short floor too.
-COOLDOWN = {"claude": 300, "codex": 300, "zai": 60, "openrouter": 60, "local": 60}
-HARD_FLOOR = {"claude": 300, "codex": 60}
+COOLDOWN = {"claude": 300, "codex": 300, "zai": 60, "openrouter": 60, "gemini": 300, "copilot": 120,
+            "local": 60}
+HARD_FLOOR = {"claude": 300, "codex": 60, "gemini": 60, "copilot": 60}
 
 FIVE_HOURS = 5 * 3600
 ONE_WEEK = 7 * 86400
@@ -163,6 +164,10 @@ def friendly(err, provider):
                 return "Sign-in expired. Run `claude` in a terminal once to refresh it."
             if provider == "codex":
                 return "Sign-in expired. Open OpenCode or Codex once to refresh it."
+            if provider == "gemini":
+                return "Sign-in expired. Run `gemini` in a terminal once to refresh it."
+            if provider == "copilot":
+                return "GitHub sign-in was rejected. Run `gh auth login` again."
             return "API key was rejected. Change it in Settings."
         if err.code == 403:
             return "This key isn't allowed to read usage."
@@ -610,6 +615,354 @@ def fetch_openrouter(cfg):
     return {"balance": {"label": "Key limit", "remaining": round(remaining, 2), "total": round(float(limit), 2)}}
 
 
+# ----------------------------------------------------------------- Gemini
+#
+# Reads the Gemini CLI's own sign-in (~/.gemini/oauth_creds.json) and asks Google's
+# Code Assist service, the one the CLI itself talks to, how much of each model's quota
+# is left. Needle never writes the sign-in file. When its access token has expired,
+# Needle swaps the stored refresh token for a short-lived token in memory, using the
+# OAuth client the installed Gemini CLI ships with, the same way the CLI would.
+
+GEMINI_API = "https://cloudcode-pa.googleapis.com/v1internal"
+GEMINI_DAY = 86400  # Code Assist quotas reset daily
+GEMINI_CLIENT = re.compile(rb"""OAUTH_CLIENT_(ID|SECRET)\s*=\s*["']([^"']+)["']""")
+
+
+def gemini_home():
+    return Path(os.environ.get("GEMINI_CLI_HOME") or Path.home()).expanduser() / ".gemini"
+
+
+def gemini_cli_packages():
+    """Folders where the Gemini CLI package may be installed, most likely first."""
+    home = Path.home()
+    found = []
+    cli = shutil.which("gemini") or next(
+        (str(p) for p in (home / ".local" / "bin" / "gemini", Path("/opt/homebrew/bin/gemini"),
+                          Path("/usr/local/bin/gemini")) if p.exists()), None)
+    if cli:
+        # The command is normally a symlink into .../node_modules/@google/gemini-cli/.
+        real = Path(os.path.realpath(cli))
+        for parent in real.parents:
+            if parent.name == "gemini-cli" and parent.parent.name == "@google":
+                found.append(parent)
+                break
+        # Windows npm shims sit next to their node_modules folder.
+        found.append(Path(cli).parent / "node_modules" / "@google" / "gemini-cli")
+    roots = [home / ".local" / "share" / "gemini-cli" / "node_modules",
+             home / ".npm-global" / "lib" / "node_modules",
+             Path("/opt/homebrew/lib/node_modules"), Path("/usr/local/lib/node_modules"),
+             Path("/usr/lib/node_modules")]
+    if os.name == "nt":
+        roots.insert(0, Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming") / "npm" / "node_modules")
+    found += [root / "@google" / "gemini-cli" for root in roots]
+    return [p for p in dict.fromkeys(found) if p.is_dir()]
+
+
+def gemini_oauth_client(cfg):
+    """The Gemini CLI's public OAuth client id and secret, read from its installed files."""
+    if cfg.get("oauth_client_id") and cfg.get("oauth_client_secret"):
+        return cfg["oauth_client_id"], cfg["oauth_client_secret"]
+    import mmap
+    for package in gemini_cli_packages():
+        files = [package / "node_modules" / "@google" / "gemini-cli-core" / "dist" / "src" / "code_assist" / "oauth2.js",
+                 package.parent / "gemini-cli-core" / "dist" / "src" / "code_assist" / "oauth2.js"]
+        # Bundled releases put it in one big chunk; look in the largest files first.
+        bundle = package / "bundle"
+        if bundle.is_dir():
+            files += sorted(bundle.glob("*.js"), key=lambda p: p.stat().st_size, reverse=True)
+        for path in files:
+            try:
+                with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    at = data.find(b"OAUTH_CLIENT_SECRET")
+                    if at < 0:
+                        continue
+                    values = dict(m.groups() for m in GEMINI_CLIENT.finditer(data[max(0, at - 2000):at + 2000]))
+            except (OSError, ValueError):
+                continue
+            if values.get(b"ID") and values.get(b"SECRET"):
+                return values[b"ID"].decode(), values[b"SECRET"].decode()
+    return None
+
+
+def gemini_access_token(cfg, creds, force_refresh=False):
+    token = creds.get("access_token")
+    expires = parse_ts(creds.get("expiry_date"))
+    if token and not force_refresh and (expires is None or expires > time.time() + 60):
+        return token
+    refresh = creds.get("refresh_token")
+    client = gemini_oauth_client(cfg) if refresh else None
+    if not client:
+        raise SignInExpired("Sign-in expired. Run `gemini` in a terminal once to refresh it.")
+    import urllib.parse
+    body = urllib.parse.urlencode({"client_id": client[0], "client_secret": client[1],
+                                   "refresh_token": refresh, "grant_type": "refresh_token"}).encode()
+    req = urllib.request.Request("https://oauth2.googleapis.com/token", data=body,
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as err:
+        if err.code in (400, 401):
+            raise SignInExpired("Google ended the Gemini CLI sign-in. Run `gemini` and sign in again.") from None
+        raise
+    log("--- refreshed the Gemini access token in memory (not saved)")
+    if not isinstance(data, dict) or not data.get("access_token"):
+        raise ResponseError("Google didn't return a Gemini access token.")
+    return data["access_token"]
+
+
+def gemini_post(token, method, payload):
+    req = urllib.request.Request(f"{GEMINI_API}:{method}", data=json.dumps(payload).encode(), headers={
+        "Authorization": f"Bearer {token}", "Content-Type": "application/json",
+        "Accept": "application/json", "User-Agent": f"needle/{VERSION}"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        body = resp.read().decode("utf-8", "replace")
+    log(f"--- POST {GEMINI_API}:{method}\n{body}\n")
+    return json.loads(body)
+
+
+def gemini_model_label(model_id):
+    """gemini-2.5-pro -> 2.5 Pro, gemini-2.5-flash-lite -> 2.5 Flash Lite."""
+    name = str(model_id).removeprefix("models/").removeprefix("gemini-")
+    words = [w if w[:1].isdigit() else w.title() for w in name.replace("_", "-").split("-") if w]
+    return " ".join(words) or str(model_id)
+
+
+def gemini_order(w):
+    """Pro first, then Flash, then Flash Lite and the rest; newest version first within each."""
+    label = w["label"]
+    family = 0 if "Pro" in label else 1 if "Flash" in label and "Lite" not in label else 2
+    version = re.match(r"\d+(?:\.\d+)?", label)
+    return family, -float(version.group()) if version else 0, label
+
+
+def gemini_project(response):
+    project = response.get("cloudaicompanionProject")
+    if isinstance(project, dict):
+        project = project.get("id") or project.get("name")
+    return project if isinstance(project, str) and project else None
+
+
+def fetch_gemini(cfg):
+    home = gemini_home()
+    path = Path(cfg.get("credentials_path", home / "oauth_creds.json")).expanduser()
+    settings = load_json(home / "settings.json", {})
+    selected = ((settings.get("security") or {}).get("auth") or {}).get("selectedType") \
+        if isinstance(settings, dict) else None
+    selected = selected or (settings.get("selectedAuthType") if isinstance(settings, dict) else None)
+    if selected in ("gemini-api-key", "vertex-ai"):
+        raise ProviderError("Gemini CLI uses an API key, and Google doesn't report quota for API keys.")
+    creds = load_json(path, None) if path.exists() else None
+    if not isinstance(creds, dict) or not (creds.get("access_token") or creds.get("refresh_token")):
+        raise ProviderError("Not signed in. Run `gemini` and choose Sign in with Google.")
+
+    token = gemini_access_token(cfg, creds)
+    meta = {"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}
+    project = cfg.get("project") or os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GOOGLE_CLOUD_PROJECT_ID")
+    load_req = {"metadata": {**meta, "duetProject": project} if project else meta}
+    if project:
+        load_req["cloudaicompanionProject"] = project
+    try:
+        loaded = gemini_post(token, "loadCodeAssist", load_req)
+    except urllib.error.HTTPError as err:
+        if err.code != 401:
+            raise
+        # The saved token can be revoked early; a fresh one from the refresh token may still work.
+        token = gemini_access_token(cfg, creds, force_refresh=True)
+        loaded = gemini_post(token, "loadCodeAssist", load_req)
+
+    tier = loaded.get("paidTier") or loaded.get("currentTier") or {}
+    if not tier:
+        reasons = [t.get("reasonMessage") for t in loaded.get("ineligibleTiers") or [] if isinstance(t, dict)]
+        reason = next((r for r in reasons if r), None)
+        reason = reason.split(". ")[0].rstrip(".") + "." if reason else None  # first sentence is enough
+        raise ResponseError(f"Google says this account has no Gemini Code Assist plan. {reason}" if reason
+                            else "Google says this account has no Gemini Code Assist plan.")
+    project = gemini_project(loaded) or project
+    if not project:
+        raise ResponseError("Google didn't name a Gemini project for this account. Set GOOGLE_CLOUD_PROJECT.")
+    try:
+        quota = gemini_post(token, "retrieveUserQuota", {"project": project})
+    except urllib.error.HTTPError as err:
+        if err.code == 403:
+            raise ResponseError("Google won't share Gemini quota for this account (it needs a Code Assist "
+                                "or Google AI plan).") from None
+        raise
+
+    best = {}  # one window per model, keeping its tightest bucket
+    for bucket in quota.get("buckets") or []:
+        if not isinstance(bucket, dict) or not bucket.get("modelId") or bucket.get("remainingFraction") is None:
+            continue
+        try:
+            left = float(bucket["remainingFraction"])
+        except (TypeError, ValueError):
+            continue
+        model = bucket["modelId"]
+        if model in best and best[model][0] <= left:
+            continue
+        detail = None
+        amount = bucket.get("remainingAmount")
+        if amount not in (None, "") and left > 0:
+            try:
+                remaining = int(amount)
+                detail = f"{remaining:,} of {round(remaining / left):,} left"
+            except (TypeError, ValueError):
+                pass
+        best[model] = (left, parse_ts(bucket.get("resetTime")), detail)
+    if not best:
+        raise ResponseError("Google returned no Gemini quota for this account.")
+    windows = [window(gemini_model_label(model), 100 * (1 - left), reset, GEMINI_DAY, detail)
+               for model, (left, reset, detail) in best.items()]
+    windows.sort(key=gemini_order)
+    return {"plan": tier.get("name") or None, "windows": windows}
+
+
+# ----------------------------------------------------------------- GitHub Copilot
+#
+# Copilot's own editors read the signed-in account's quota from GitHub's
+# copilot_internal/user endpoint. Needle asks the same endpoint with a sign-in it
+# already has: a Copilot editor plugin's saved sign-in, or the GitHub CLI's.
+
+COPILOT_QUOTAS = (("premium_interactions", "Premium requests"), ("chat", "Chat"), ("completions", "Completions"))
+
+
+def copilot_editor_tokens():
+    """oauth_token values saved by Copilot editor plugins (VS Code, JetBrains, Vim, Xcode)."""
+    if os.name == "nt":
+        roots = [Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "github-copilot"]
+    else:
+        roots = [Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "github-copilot"]
+    tokens = []
+    for root in roots:
+        for name in ("apps.json", "hosts.json"):
+            data = load_json(root / name, None)
+            if not isinstance(data, dict):
+                continue
+            for key, entry in data.items():
+                if str(key).split(":")[0] == "github.com" and isinstance(entry, dict) and entry.get("oauth_token"):
+                    tokens.append(entry["oauth_token"])
+    return tokens
+
+
+def gh_cli():
+    found = shutil.which("gh")
+    if found:
+        return found
+    extra = [Path("/opt/homebrew/bin/gh"), Path("/usr/local/bin/gh"), Path("/usr/bin/gh")]
+    if os.name == "nt":
+        extra = [Path(os.environ.get("ProgramFiles") or "C:/Program Files") / "GitHub CLI" / "gh.exe"]
+    return next((str(p) for p in extra if p.exists()), None)
+
+
+def gh_token():
+    cli = gh_cli()
+    if not cli:
+        return None
+    try:
+        out = subprocess.run([cli, "auth", "token", "--hostname", "github.com"], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=TIMEOUT,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    token = out.stdout.strip()
+    return token if out.returncode == 0 and token else None
+
+
+def copilot_credentials(cfg):
+    """(token, source) pairs to try, in order."""
+    source = str(cfg.get("credential_source", "auto")).lower()
+    if source not in ("auto", "editor", "gh"):
+        raise ProviderError("credential_source must be auto, editor or gh.")
+    found = []
+    if source in ("auto", "editor"):
+        found += [(token, "Copilot editor sign-in") for token in copilot_editor_tokens()]
+    if source in ("auto", "gh"):
+        token = gh_token()
+        if token:
+            found.append((token, "GitHub CLI"))
+    unique = []
+    for token, name in found:
+        if token not in (t for t, _ in unique):
+            unique.append((token, name))
+    if not unique:
+        raise ProviderError("Not signed in. Run `gh auth login`, or sign in to Copilot in your editor.")
+    return unique
+
+
+def copilot_month_start(reset):
+    """Start of the monthly window that ends at reset (the same day one month earlier)."""
+    end = datetime.fromtimestamp(reset, timezone.utc)
+    year, month = (end.year, end.month - 1) if end.month > 1 else (end.year - 1, 12)
+    for day in range(end.day, 0, -1):
+        try:
+            return end.replace(year=year, month=month, day=day).timestamp()
+        except ValueError:
+            continue
+    return reset - 30 * 86400
+
+
+def copilot_plan(data):
+    sku = str(data.get("access_type_sku") or "")
+    if "free" in sku:
+        return "Free"
+    plan = data.get("copilot_plan")
+    if not isinstance(plan, str) or not plan:
+        return None
+    return {"individual": "Pro", "individual_pro": "Pro+", "business": "Business",
+            "enterprise": "Enterprise"}.get(plan, plan.replace("_", " ").title())
+
+
+def fetch_copilot(cfg):
+    sign_ins = copilot_credentials(cfg)
+    data, source = None, None
+    for i, (token, source) in enumerate(sign_ins):
+        try:
+            data = http_get("https://api.github.com/copilot_internal/user", {
+                "Authorization": f"token {token}", "User-Agent": f"needle/{VERSION}",
+                "X-GitHub-Api-Version": "2025-04-01"})
+            break
+        except urllib.error.HTTPError as err:
+            last = i == len(sign_ins) - 1
+            if err.code in (401, 403, 404) and not last:
+                continue  # an old editor sign-in; try the next one
+            if err.code == 404:
+                raise ResponseError("This GitHub account doesn't have Copilot.") from None
+            if err.code == 401:
+                raise ResponseError(f"{source} sign-in was rejected. Sign in to GitHub again.") from None
+            raise
+    reset = parse_ts(data.get("quota_reset_date_utc") or data.get("quota_reset_date")
+                     or data.get("limited_user_reset_date"))
+    length = reset - copilot_month_start(reset) if reset else None
+    windows = []
+    snapshots = data.get("quota_snapshots") if isinstance(data.get("quota_snapshots"), dict) else {}
+    for key, label in COPILOT_QUOTAS:
+        q = snapshots.get(key)
+        if not isinstance(q, dict) or q.get("unlimited"):
+            continue
+        entitlement, remaining = q.get("entitlement"), q.get("remaining", q.get("quota_remaining"))
+        if not isinstance(entitlement, (int, float)) or entitlement <= 0:
+            continue  # not part of this plan (premium requests on Copilot Free)
+        pct = q.get("percent_remaining")
+        if pct is None and isinstance(remaining, (int, float)):
+            pct = 100.0 * remaining / entitlement
+        if pct is None:
+            continue
+        detail = f"{max(0, round(remaining)):,} of {round(entitlement):,} left" \
+            if isinstance(remaining, (int, float)) else None
+        windows.append(window(label, 100 - float(pct), reset, length, detail))
+    if not windows and isinstance(data.get("limited_user_quotas"), dict):
+        # Older Copilot Free responses: what's left now, and the monthly allowance.
+        totals = data.get("monthly_quotas") or {}
+        for key, label in COPILOT_QUOTAS[1:]:
+            remaining, total = data["limited_user_quotas"].get(key), totals.get(key)
+            if isinstance(remaining, (int, float)) and isinstance(total, (int, float)) and total > 0:
+                windows.append(window(label, 100 - 100.0 * remaining / total, reset, length,
+                                      f"{round(remaining):,} of {round(total):,} left"))
+    if not windows:
+        raise ResponseError("Copilot reports no limited quotas for this account.")
+    return {"plan": copilot_plan(data), "source": source, "windows": windows}
+
+
 # ----------------------------------------------------------------- local AI
 #
 # Counts tokens run on local models instead of a limit that runs down. Sources are
@@ -936,8 +1289,11 @@ PROVIDERS = [
     ("codex", "ChatGPT / Codex", fetch_codex),
     ("zai", "z.ai", fetch_zai),
     ("openrouter", "OpenRouter", fetch_openrouter),
+    ("gemini", "Gemini", fetch_gemini),
+    ("copilot", "GitHub Copilot", fetch_copilot),
     ("local", "Local AI", fetch_local),
 ]
+SIGN_IN_PROVIDERS = {"claude", "codex", "gemini", "copilot", "local"}  # need no key from the config file
 PROVIDER_IDS = {provider[0] for provider in PROVIDERS}
 KEY_PROVIDERS = {"zai", "openrouter"}
 DEFAULT_ON = {"local"}  # reads local files only, so it needs no setup
@@ -1514,7 +1870,7 @@ def main(argv):
         result = snapshot(cfg, cache, cached_only=cache_only, force="--force" in argv)
         if config_error:
             for provider in result["providers"]:
-                if provider["id"] not in ("claude", "codex", "local") and not provider.get("windows") \
+                if provider["id"] not in SIGN_IN_PROVIDERS and not provider.get("windows") \
                         and not provider.get("balance"):
                     provider["error"] = config_error
         result["update_check"] = check_update(cfg, cache, cached_only=cache_only,

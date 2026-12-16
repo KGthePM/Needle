@@ -1,5 +1,5 @@
 // Needle — Plasma 6 panel widget.
-// Shows Claude, ChatGPT/Codex, z.ai and OpenRouter limits. All network work happens in
+// Shows Claude, ChatGPT/Codex, Gemini, GitHub Copilot, z.ai and OpenRouter limits. All network work happens in
 // the `needle` Python fetcher; this file only runs it and draws the result.
 //
 // The Plasma5Support "executable" dataengine is the supported way for a QML plasmoid
@@ -214,7 +214,7 @@ PlasmoidItem {
         var mode = plasmoid.configuration.panelWindow || "tightest"
         var showRemaining = plasmoid.configuration.showRemaining !== false
         var text
-        if (mode === "alternate" && providers.some(function (p) { return !p.tally && NL.bindingLeft(p) !== null })) {
+        if (mode === "alternate" && providers.some(function (p) { return !p.tally && NL.hasPaceWindow(p) })) {
             var tags = ["5h", "Wk"], windows = ["5-hour", "weekly"]
             var i = Math.floor(root.altPhase) % 2
             var label = NL.panelText(providers, windows[i], showRemaining)
@@ -344,6 +344,8 @@ PlasmoidItem {
         if (id === "codex") return "#10a37f"
         if (id === "zai") return dark ? "#5b83ff" : "#4169d8"
         if (id === "openrouter") return dark ? "#9b8cff" : "#725fc7"
+        if (id === "gemini") return dark ? "#3bb8dc" : "#1f93b5"
+        if (id === "copilot") return dark ? "#e07ab0" : "#c2508c"
         return "#34c58a"
     }
 

@@ -20,6 +20,15 @@
     "_note": "A management key shows your account balance. A regular key shows that key's own limit.",
     "api_key": ""
   },
+  "gemini": {
+    "enabled": false,
+    "_note": "Uses your Gemini CLI sign-in from ~/.gemini/oauth_creds.json. Nothing to paste here."
+  },
+  "copilot": {
+    "enabled": false,
+    "_note": "Uses a Copilot editor sign-in, then the GitHub CLI (gh auth login). Nothing to paste here.",
+    "credential_source": "auto"
+  },
   "local": {
     "enabled": true,
     "_note": "Counts tokens you run on local models (Ollama's log, OpenCode). price_per_million is in USD and only feeds the estimate.",

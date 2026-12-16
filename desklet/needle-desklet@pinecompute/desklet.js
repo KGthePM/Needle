@@ -21,7 +21,7 @@ const FETCHER = GLib.build_filenamev([HOME, ".local", "bin", "needle"]);
 const CONFIG = GLib.getenv("NEEDLE_CONFIG") || GLib.build_filenamev([GLib.get_user_config_dir(), "needle", "config.json"]);
 
 // Panel-convention constants, mirrored from applet.js — do not drift.
-const PANEL_TAG = { claude: "C", codex: "G", zai: "Z" };
+const PANEL_TAG = { claude: "C", codex: "G", zai: "Z", gemini: "M", copilot: "P" };
 const PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 const SIGNATURE = "PineNeedle";
 
@@ -122,9 +122,12 @@ function hintText(hint) {
 
 const money = (n) => `$${Number(n).toFixed(2)}`;
 
-// The binding limit for a provider: lowest "left" across its pace windows.
+// The binding limit for a provider: lowest "left" across its pace windows, or for
+// services with other limits (Gemini's daily, Copilot's monthly) every window with a length.
 function bindingLeft(p) {
-    const ws = (p.windows || []).filter((w) => PACE_WINDOWS.indexOf(w.label) !== -1);
+    const all = p.windows || [];
+    const pace = all.filter((w) => PACE_WINDOWS.indexOf(w.label) !== -1);
+    const ws = pace.length ? pace : all.filter((w) => w.window_seconds);
     if (!ws.length) return null;
     return Math.min(...ws.map((w) => 100 - w.used));
 }

@@ -262,16 +262,26 @@ function Set-ActiveTheme {
     $script:Content.ForeColor = Get-ThemeColor 'text'
 }
 
+# A provider's 5-hour and weekly windows decide its binding limit. Services with other
+# limits (Gemini's daily, Copilot's monthly) use every window that has a length instead.
 function Get-BindingLeft {
     param($Provider)
+    $windows = @(Get-Value $Provider 'windows' @())
     $left = @(
-        foreach ($window in @(Get-Value $Provider 'windows' @())) {
+        foreach ($window in $windows) {
             $label = [string](Get-Value $window 'label' '')
             if ($label -in @('5-hour', 'Weekly')) {
                 100.0 - [double](Get-Value $window 'used' 100)
             }
         }
     )
+    if ($left.Count -eq 0) {
+        $left = @(
+            foreach ($window in $windows) {
+                if (Get-Value $window 'window_seconds') { 100.0 - [double](Get-Value $window 'used' 100) }
+            }
+        )
+    }
     if ($left.Count -eq 0) { return $null }
     return [double](($left | Measure-Object -Minimum).Minimum)
 }
@@ -464,7 +474,7 @@ function Test-ProviderShown {
 
 function Get-Summary {
     param($Data)
-    $tags = @{ claude = 'C'; codex = 'G'; zai = 'Z' }
+    $tags = @{ claude = 'C'; codex = 'G'; zai = 'Z'; gemini = 'M'; copilot = 'P' }
     $parts = @()
     $config = Get-Config
     $enabledIds = @(Get-EnabledServiceIds $config)
@@ -493,6 +503,13 @@ function Get-Summary {
         )
         if ($usageParts.Count -gt 0) {
             $parts += $tag + ' ' + ($usageParts -join ' ')
+            continue
+        }
+        # Daily or monthly limits (Gemini, Copilot) have no 5-hour or weekly window; show the tightest.
+        $hasPace = @(@(Get-Value $provider 'windows' @()) | Where-Object { [string](Get-Value $_ 'label' '') -in @('5-hour', 'Weekly') }).Count -gt 0
+        $binding = if ($hasPace) { $null } else { Get-BindingLeft $provider }
+        if ($null -ne $binding) {
+            $parts += '{0} {1}%' -f $tag, [Math]::Round($binding)
             continue
         }
         if (@(Get-Value $provider 'windows' @()).Count -gt 0) {
@@ -581,7 +598,9 @@ $script:Services = @(
     [pscustomobject]@{ Id = 'claude'; Name = 'Claude'; Description = 'Uses your Claude Code sign-in.'; Keyed = $false; KeyUrl = ''; KeyHint = '' },
     [pscustomobject]@{ Id = 'codex'; Name = 'ChatGPT / Codex'; Description = 'Uses your OpenCode or Codex CLI sign-in.'; Keyed = $false; KeyUrl = ''; KeyHint = '' },
     [pscustomobject]@{ Id = 'zai'; Name = 'z.ai'; Description = 'Coding Plan usage from an API key.'; Keyed = $true; KeyUrl = 'https://z.ai/manage-apikey/apikey-list'; KeyHint = 'Paste your z.ai Coding Plan API key.' },
-    [pscustomobject]@{ Id = 'openrouter'; Name = 'OpenRouter'; Description = 'Account balance or per-key spending limit.'; Keyed = $true; KeyUrl = 'https://openrouter.ai/settings/keys'; KeyHint = 'Paste an OpenRouter key. A management key shows your whole balance; a regular key shows that key''s own limit.' }
+    [pscustomobject]@{ Id = 'openrouter'; Name = 'OpenRouter'; Description = 'Account balance or per-key spending limit.'; Keyed = $true; KeyUrl = 'https://openrouter.ai/settings/keys'; KeyHint = 'Paste an OpenRouter key. A management key shows your whole balance; a regular key shows that key''s own limit.' },
+    [pscustomobject]@{ Id = 'gemini'; Name = 'Gemini'; Description = 'Uses your Gemini CLI sign-in.'; Keyed = $false; KeyUrl = ''; KeyHint = '' },
+    [pscustomobject]@{ Id = 'copilot'; Name = 'GitHub Copilot'; Description = 'Uses your GitHub CLI or Copilot editor sign-in.'; Keyed = $false; KeyUrl = ''; KeyHint = '' }
 )
 $script:ThemePalette = Get-ThemePalette 'system'
 
@@ -1183,6 +1202,9 @@ function Render-UsageView {
         codex = Get-ThemeColor 'codex'
         zai = Get-ThemeColor 'zai'
         openrouter = Get-ThemeColor 'openrouter'
+        # Not part of the editable palette, so custom palettes saved before these services stay valid.
+        gemini = [Drawing.ColorTranslator]::FromHtml('#2AA8CC')
+        copilot = [Drawing.ColorTranslator]::FromHtml('#D6609F')
         local = Get-ThemeColor 'success'
     }
     $providers = @()

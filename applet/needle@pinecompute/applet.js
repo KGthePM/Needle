@@ -1,5 +1,5 @@
 // Needle — Cinnamon panel applet
-// Shows Claude, ChatGPT/Codex, z.ai and OpenRouter limits. All network work happens in the
+// Shows Claude, ChatGPT/Codex, Gemini, GitHub Copilot, z.ai and OpenRouter limits. All network work happens in the
 // `needle` Python fetcher; this file only runs it and draws the result.
 
 const Applet = imports.ui.applet;
@@ -26,7 +26,7 @@ const BAR_H = 6;
 const SYSTEM_DIM_OPACITY = 190;
 const STALE_ON_OPEN = 300;  // refresh on open if the snapshot is older than this (s)
 const TICK_SECONDS = 15;    // how often an open popup updates its "ago" and countdown text
-const PANEL_TAG = { claude: "C", codex: "G", zai: "Z" };
+const PANEL_TAG = { claude: "C", codex: "G", zai: "Z", gemini: "M", copilot: "P" };
 const PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 const ALTERNATE_SECONDS = 4; // how long each window stays up when the panel alternates
 const ALTERNATE_TAG = { "5-hour": "5h", weekly: "Wk" };
@@ -68,6 +68,8 @@ const SERVICES = [
     { id: "codex", name: "ChatGPT / Codex" },
     { id: "zai", name: "z.ai", keyUrl: "https://z.ai/manage-apikey/apikey-list" },
     { id: "openrouter", name: "OpenRouter", keyUrl: "https://openrouter.ai/settings/keys" },
+    { id: "gemini", name: "Gemini" },
+    { id: "copilot", name: "GitHub Copilot" },
 ];
 
 // ------------------------------------------------------------------ helpers
@@ -169,9 +171,21 @@ function label(text, style, dim) {
     return l;
 }
 
-// The binding limit for a provider: lowest "left" across its 5-hour and weekly windows.
+// The windows that limit a provider: its 5-hour and weekly ones, or for services with
+// other limits (Gemini's daily, Copilot's monthly) every window with a length.
+function limitWindows(p) {
+    const ws = p.windows || [];
+    const pace = ws.filter((w) => PACE_WINDOWS.indexOf(w.label) !== -1);
+    return pace.length ? pace : ws.filter((w) => w.window_seconds);
+}
+
+function hasPaceWindow(p) {
+    return (p.windows || []).some((w) => PACE_WINDOWS.indexOf(w.label) !== -1);
+}
+
+// The binding limit for a provider: lowest "left" across its limit windows.
 function bindingLeft(p) {
-    const ws = (p.windows || []).filter((w) => PACE_WINDOWS.indexOf(w.label) !== -1);
+    const ws = limitWindows(p);
     if (!ws.length) return null;
     return Math.min(...ws.map((w) => 100 - w.used));
 }
@@ -180,7 +194,10 @@ function bindingLeft(p) {
 // window (a plan with only a weekly limit) shows its tightest one instead.
 function shownLefts(p, mode) {
     const ws = PACE_WINDOWS.map((label) => (p.windows || []).find((w) => w.label === label)).filter(Boolean);
-    if (!ws.length) return [];
+    if (!ws.length) {
+        const left = bindingLeft(p); // daily or monthly limits: always the tightest one
+        return left === null ? [] : [left];
+    }
     const lefts = ws.map((w) => 100 - w.used);
     if (mode === "both") return lefts;
     const chosen = ws.find((w) => w.label === { "5-hour": "5-hour", weekly: "Weekly" }[mode]);
@@ -621,7 +638,7 @@ class AIUsageApplet extends Applet.TextIconApplet {
             this._setAlternating(null);
             this._showPanelLabel({ text: "", worst: "ok" });
         // With nothing that has a 5-hour or weekly window, both labels would match, so show one.
-        } else if (mode === "alternate" && providers.some((p) => !p.tally && bindingLeft(p) !== null)) {
+        } else if (mode === "alternate" && providers.some((p) => !p.tally && hasPaceWindow(p))) {
             this._setAlternating(Object.keys(ALTERNATE_TAG).map((window) => {
                 const label = this._panelText(providers, window);
                 return { text: `${ALTERNATE_TAG[window]}  ${label.text}`, worst: label.worst };

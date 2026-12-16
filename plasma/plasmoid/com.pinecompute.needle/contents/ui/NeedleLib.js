@@ -4,13 +4,15 @@
 
 .pragma library
 
-var PANEL_TAG = { claude: "C", codex: "G", zai: "Z" };
+var PANEL_TAG = { claude: "C", codex: "G", zai: "Z", gemini: "M", copilot: "P" };
 var PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 var SERVICES = [
     { id: "claude", name: "Claude" },
     { id: "codex", name: "ChatGPT / Codex" },
     { id: "zai", name: "z.ai", keyUrl: "https://z.ai/manage-apikey/apikey-list" },
     { id: "openrouter", name: "OpenRouter", keyUrl: "https://openrouter.ai/settings/keys" },
+    { id: "gemini", name: "Gemini" },
+    { id: "copilot", name: "GitHub Copilot" },
 ];
 
 function level(left) {
@@ -92,9 +94,21 @@ function updateStatus(data, nowTs) {
     return "Up to date · " + ago(check.checked_at, nowTs);
 }
 
-// The binding limit for a provider: lowest "left" across its 5-hour and weekly windows.
+// The windows that limit a provider: its 5-hour and weekly ones, or for services with
+// other limits (Gemini's daily, Copilot's monthly) every window with a length.
+function limitWindows(p) {
+    var ws = p.windows || [];
+    var pace = ws.filter(function (w) { return PACE_WINDOWS.indexOf(w.label) !== -1; });
+    return pace.length ? pace : ws.filter(function (w) { return !!w.window_seconds; });
+}
+
+function hasPaceWindow(p) {
+    return (p.windows || []).some(function (w) { return PACE_WINDOWS.indexOf(w.label) !== -1; });
+}
+
+// The binding limit for a provider: lowest "left" across its limit windows.
 function bindingLeft(p) {
-    var ws = (p.windows || []).filter(function (w) { return PACE_WINDOWS.indexOf(w.label) !== -1; });
+    var ws = limitWindows(p);
     if (!ws.length) return null;
     return Math.min.apply(null, ws.map(function (w) { return 100 - w.used; }));
 }
@@ -105,7 +119,10 @@ function shownLefts(p, mode) {
     var ws = PACE_WINDOWS.map(function (label) {
         return (p.windows || []).find(function (w) { return w.label === label; });
     }).filter(Boolean);
-    if (!ws.length) return [];
+    if (!ws.length) {
+        var left = bindingLeft(p); // daily or monthly limits: always the tightest one
+        return left === null ? [] : [left];
+    }
     var lefts = ws.map(function (w) { return 100 - w.used; });
     if (mode === "both") return lefts;
     var wanted = { "5-hour": "5-hour", weekly: "Weekly" }[mode];
