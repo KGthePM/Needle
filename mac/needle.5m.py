@@ -52,6 +52,19 @@ SERVICES = (
     ("openai_api", "OpenAI API"),
 )
 SERVICE_NAMES = dict(SERVICES)
+# Services that can track more than one account, and how to sign in to another one.
+ACCOUNT_SETUP = {
+    "claude": ("Sign-in folder", "~/.claude-work",
+               "Sign in to the other account in its own folder first, e.g. CLAUDE_CONFIG_DIR=~/.claude-work claude. "
+               "Claude Code on the Mac keeps sign-ins in the Keychain, so extra Claude accounts may not work here yet."),
+    "codex": ("Sign-in folder", "~/.codex-work",
+              "Sign in to the other account in its own folder first, e.g. CODEX_HOME=~/.codex-work codex."),
+    "gemini": ("Sign-in folder", "~/gemini-work/.gemini",
+               "Sign in to the other account first, e.g. GEMINI_CLI_HOME=~/gemini-work gemini, then enter its .gemini folder."),
+    "copilot": ("GitHub username", "",
+                "Add the other GitHub account to the GitHub CLI first with gh auth login."),
+}
+BUDGET_SERVICES = {"anthropic_api", "openai_api"}
 GET_KEY = "__get_key__"
 
 # Rows with no action are drawn disabled, and macOS greys out their colors. A no-op
@@ -424,6 +437,20 @@ def add_key_action(pid):
             "terminal": False, "refresh": True}
 
 
+def plugin_action(command, pid, extra=None):
+    """Menu params that run one of this plugin's own dialogs, then refresh."""
+    action = {"bash": PY, "param1": str(PLUGIN), "param2": command, "param3": pid,
+              "terminal": False, "refresh": True}
+    if extra is not None:
+        action["param4"] = extra
+    return action
+
+
+def account_slug(name):
+    """Matches the fetcher's ids for extra accounts: "Client A" -> claude:client-a."""
+    return re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-") or "account"
+
+
 def fetcher_action(command, pid):
     return {"bash": PY, "param1": str(FETCHER), "param2": command, "param3": pid,
             "terminal": False, "refresh": True}
@@ -470,6 +497,23 @@ def render_services(enabled, stored_keys, providers):
                 item("----Try again", **force_refresh_action())
             if pid in KEY_SETUP:
                 item("----Change key…", **set_key_action(pid))
+        section = load_config().get(pid) or {}
+        if pid in BUDGET_SERVICES:
+            budget = section.get("monthly_budget")
+            shown = f"${budget:,.2f}".replace(".00", "") if isinstance(budget, (int, float)) and budget > 0 else "none"
+            item(f"----Monthly budget ({shown})…", **plugin_action("--budget", pid))
+        if pid in ACCOUNT_SETUP:
+            for account in section.get("accounts") or []:
+                if not isinstance(account, dict) or not account.get("name"):
+                    continue
+                state = providers.get(f"{pid}:{account_slug(account['name'])}") or {}
+                mark = "exclamationmark.triangle" if state.get("error") else None
+                item(f"----{account['name']}", sfimage=mark)
+                if state.get("error"):
+                    item(f"------{state['error']}", **SMALL)
+                item(f"------{account.get('dir') or account.get('github_user') or ''}", **SMALL)
+                item("------Remove…", **plugin_action("--remove-account", pid, account["name"]))
+            item("----Add account…", **plugin_action("--add-account", pid))
         # Only a stored key gets a confirmation dialog (keep it or delete it).
         asks = pid in KEY_SETUP and pid in stored_keys
         item(f"----Remove{'…' if asks else ''}", **remove_action(pid, pid in stored_keys))
@@ -632,10 +676,10 @@ def ask_key(pid):
         subprocess.run(["/usr/bin/open", url])
 
 
-def run_config_command(command, pid, key=None):
+def run_config_command(command, pid, key=None, args=()):
     try:
         out = subprocess.run(
-            [PY, str(FETCHER), command, pid], input=key, capture_output=True, text=True, timeout=30
+            [PY, str(FETCHER), command, pid, *args], input=key, capture_output=True, text=True, timeout=30
         )
     except (OSError, subprocess.TimeoutExpired):
         alert("Needle couldn't update the service settings. Try again, or open Debug in Terminal.")
@@ -656,6 +700,65 @@ def set_key(pid):
         return
     # Fetch now so the menu shows the new numbers (or the key's error) as soon as it refreshes.
     subprocess.run([PY, str(FETCHER), "--force"], capture_output=True, timeout=90)
+
+
+def ask_text(title, prompt, default="", buttons=("Cancel", "OK")):
+    """A native text dialog. Returns (button, text), or None if cancelled."""
+    names = ", ".join(json.dumps(b) for b in buttons)
+    script = (
+        f"set r to display dialog {json.dumps(prompt)} default answer {json.dumps(default)} "
+        f"with title {json.dumps(title)} buttons {{{names}}} default button {json.dumps(buttons[-1])} "
+        f"cancel button \"Cancel\"\n"
+        f"return (button returned of r) & linefeed & (text returned of r)"
+    )
+    out = osascript(script)
+    if out.returncode != 0:
+        return None
+    button, _, text = out.stdout.rstrip("\n").partition("\n")
+    return button, text.strip()
+
+
+def refresh_now():
+    subprocess.run([PY, str(FETCHER), "--force"], capture_output=True, timeout=90)
+
+
+def add_account(pid):
+    if pid not in ACCOUNT_SETUP:
+        return
+    field, example, help_text = ACCOUNT_SETUP[pid]
+    service = SERVICE_NAMES[pid]
+    named = ask_text(f"Add a {service} account", f"{help_text}\n\nName for this account:", "Work")
+    if not named or not named[1]:
+        return
+    where = ask_text(f"Add a {service} account", f"{field} for {named[1]}:", example)
+    if not where or not where[1]:
+        return
+    if run_config_command("--add-account", pid, args=(named[1], where[1])):
+        refresh_now()
+
+
+def remove_account(pid, name):
+    prompt = f"Stop tracking the {SERVICE_NAMES.get(pid, pid)} account {name}?\n\nIts sign-in isn't changed."
+    script = (f"display dialog {json.dumps(prompt)} with title \"Remove account\" "
+              f"buttons {{\"Cancel\", \"Remove\"}} default button \"Remove\" cancel button \"Cancel\"")
+    if osascript(script).returncode == 0:
+        run_config_command("--remove-account", pid, args=(name,))
+
+
+def set_budget(pid):
+    if pid not in BUDGET_SERVICES:
+        return
+    current = (load_config().get(pid) or {}).get("monthly_budget")
+    default = f"{current:g}" if isinstance(current, (int, float)) and current > 0 else ""
+    prompt = ("Monthly budget in US dollars. Needle shows this month's spending against it and warns as it runs low. "
+              "Without a budget it only shows what you've spent.")
+    answer = ask_text(f"{SERVICE_NAMES[pid]} budget", prompt, default, ("Cancel", "No budget", "Save"))
+    if not answer:
+        return
+    button, amount = answer
+    value = "off" if button == "No budget" else amount
+    if value and run_config_command("--set-budget", pid, args=(value,)):
+        refresh_now()
 
 
 def remove_service(pid):
@@ -690,6 +793,15 @@ def main():
         return
     if sys.argv[1:2] == ["--remove-service"] and len(sys.argv) > 2:
         remove_service(sys.argv[2])
+        return
+    if sys.argv[1:2] == ["--add-account"] and len(sys.argv) > 2:
+        add_account(sys.argv[2])
+        return
+    if sys.argv[1:2] == ["--remove-account"] and len(sys.argv) > 3:
+        remove_account(sys.argv[2], sys.argv[3])
+        return
+    if sys.argv[1:2] == ["--budget"] and len(sys.argv) > 2:
+        set_budget(sys.argv[2])
         return
 
     config = load_config()

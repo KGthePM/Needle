@@ -77,6 +77,8 @@ New installations start empty. Open Needle and choose **Add a service** (on Wind
 - **OpenRouter**: a management key shows your whole account balance. A regular key shows that key's own spending limit.
 - **Anthropic API** and **OpenAI API**: paste an Admin API key (Anthropic's start with `sk-ant-admin`; create one under your organization's admin keys). Regular API keys can't read spending. Neither company reports how much prepaid credit is left, so Needle adds up what you've spent this calendar month (UTC). Set a monthly budget and it becomes a gauge, like `$42.10 of $50.00`, that turns amber and red like the others and shows as `C$` (Anthropic) or `O$` (OpenAI) in the compact display. Without a budget the card just says what you've spent and stays out of the compact display. Needle never sees or uses your regular API keys.
 
+  Set the budget under the service's **Monthly budget** (Linux and Mac) or **Budget** (Windows) setting, or from a terminal:
+
   ```bash
   needle --set-budget anthropic_api 50     # or openai_api; "off" removes it
   ```
@@ -94,7 +96,7 @@ Needle still reads sign-ins rather than storing passwords, so each extra account
 - **Gemini**: sign in with `GEMINI_CLI_HOME=~/gemini-work gemini`, then `needle --add-account gemini Work ~/gemini-work/.gemini`.
 - **GitHub Copilot**: add the second GitHub account to the GitHub CLI with `gh auth login`, then `needle --add-account copilot Work your-work-username`.
 
-`needle --remove-account claude Work` removes one. To name the main account too, add `"account_name": "Personal"` to that service's section of `config.json`. Accounts are listed under `accounts` in the same section, so you can also edit them there.
+You can also do all of this from Needle itself: open the service under **Services** (on the Mac, the service's submenu; on Windows, **Settings**) and choose **Add account**, which asks for a name and the sign-in folder (or GitHub username). Each extra account is listed there with its status and a **Remove** button. From a terminal, `needle --remove-account claude Work` removes one. To name the main account too, add `"account_name": "Personal"` to that service's section of `config.json`. Accounts are listed under `accounts` in the same section, so you can also edit them there.
 
 ## Local AI
 

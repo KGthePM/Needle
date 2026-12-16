@@ -613,6 +613,14 @@ $script:Services = @(
     [pscustomobject]@{ Id = 'anthropic_api'; Name = 'Anthropic API'; Description = 'This month''s API spending from an Admin API key.'; Keyed = $true; KeyUrl = 'https://console.anthropic.com/settings/admin-keys'; KeyHint = 'Paste an Anthropic Admin API key (it starts with sk-ant-admin). Needle only reads spending.' },
     [pscustomobject]@{ Id = 'openai_api'; Name = 'OpenAI API'; Description = 'This month''s API spending from an Admin API key.'; Keyed = $true; KeyUrl = 'https://platform.openai.com/settings/organization/admin-keys'; KeyHint = 'Paste an OpenAI Admin API key. Needle only reads spending.' }
 )
+# Services that can track more than one account, and how to sign in to another one.
+$script:AccountSetup = @{
+    claude = @{ Field = 'Sign-in folder'; Example = '~\.claude-work'; Help = 'Sign in to the other account in its own folder first: set CLAUDE_CONFIG_DIR to that folder and run claude. Then enter the folder.' }
+    codex = @{ Field = 'Sign-in folder'; Example = '~\.codex-work'; Help = 'Sign in to the other account in its own folder first: set CODEX_HOME to that folder and run codex. Then enter the folder.' }
+    gemini = @{ Field = 'Sign-in folder'; Example = '~\gemini-work\.gemini'; Help = 'Sign in to the other account first: set GEMINI_CLI_HOME to a folder and run gemini. Then enter its .gemini folder.' }
+    copilot = @{ Field = 'GitHub username'; Example = ''; Help = 'Add the other GitHub account to the GitHub CLI first with gh auth login. Then enter its GitHub username.' }
+}
+$script:BudgetServices = @('anthropic_api', 'openai_api')
 $script:ThemePalette = Get-ThemePalette 'system'
 
 if (Test-Path -LiteralPath $script:CachePath) {
@@ -770,9 +778,10 @@ function Show-FlyoutMessage {
 }
 
 function Invoke-ConfigCommand {
-    param([string]$Flag, [AllowNull()][string]$Value = $null, [AllowNull()][string]$InputText = $null)
+    param([string]$Flag, [AllowNull()][string]$Value = $null, [AllowNull()][string]$InputText = $null, [string[]]$More = @())
     $arguments = @($script:Python.Prefix) + @($script:Fetcher, $Flag)
     if ($null -ne $Value) { $arguments += $Value }
+    if ($More.Count -gt 0) { $arguments += $More }
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $script:Python.File
     $info.Arguments = (($arguments | ForEach-Object { Quote-ProcessArgument ([string]$_) }) -join ' ')
@@ -1095,6 +1104,123 @@ function Show-RemovePrompt {
             $script:RenderPending = $false
             Request-FlyoutRender
         }
+    }
+}
+
+# A small dialog with one text box per field. Returns @{ Button; Values } or $null when cancelled.
+# $Buttons lists the extra buttons left of OK, e.g. @('No budget').
+function Show-TextPrompt {
+    param([string]$Title, [string]$Hint, [string[]]$Fields, [string[]]$Defaults = @(), [string]$OkText = 'Save', [string[]]$Buttons = @())
+    $dialog = [Windows.Forms.Form]::new()
+    $dialog.Text = $Title
+    $dialog.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedDialog
+    $dialog.StartPosition = [Windows.Forms.FormStartPosition]::CenterParent
+    $dialog.MaximizeBox = $false
+    $dialog.MinimizeBox = $false
+    $dialog.ShowInTaskbar = $false
+    $dialog.Font = $script:UiFont
+    $hintLabel = [Windows.Forms.Label]::new()
+    $hintLabel.Text = $Hint
+    $hintLabel.Location = [Drawing.Point]::new(18, 16)
+    $hintLabel.Size = [Drawing.Size]::new(374, 58)
+    $dialog.Controls.Add($hintLabel)
+    $y = 80
+    $boxes = @()
+    for ($i = 0; $i -lt $Fields.Count; $i++) {
+        $caption = [Windows.Forms.Label]::new()
+        $caption.Text = $Fields[$i]
+        $caption.Location = [Drawing.Point]::new(18, $y)
+        $caption.AutoSize = $true
+        $dialog.Controls.Add($caption)
+        $box = [Windows.Forms.TextBox]::new()
+        $box.Location = [Drawing.Point]::new(18, $y + 20)
+        $box.Size = [Drawing.Size]::new(374, 25)
+        if ($i -lt $Defaults.Count) { $box.Text = $Defaults[$i] }
+        $dialog.Controls.Add($box)
+        $boxes += $box
+        $y += 54
+    }
+    $dialog.ClientSize = [Drawing.Size]::new(410, $y + 50)
+    $script:PromptButton = $null
+    $x = 310
+    $ok = New-FlyoutButton $OkText $x ($y + 6) 82 30 ({ $script:PromptButton = $OkText; $dialog.DialogResult = [Windows.Forms.DialogResult]::OK }.GetNewClosure()) -Primary
+    $dialog.Controls.Add($ok)
+    foreach ($name in $Buttons) {
+        $x -= 104
+        $extraName = $name
+        $extra = New-FlyoutButton $name $x ($y + 6) 96 30 ({ $script:PromptButton = $extraName; $dialog.DialogResult = [Windows.Forms.DialogResult]::OK }.GetNewClosure())
+        $dialog.Controls.Add($extra)
+    }
+    $cancel = New-FlyoutButton 'Cancel' ($x - 90) ($y + 6) 82 30 ({ $dialog.DialogResult = [Windows.Forms.DialogResult]::Cancel }.GetNewClosure())
+    $dialog.Controls.Add($cancel)
+    $dialog.AcceptButton = $ok
+    $dialog.CancelButton = $cancel
+    Set-ThemedDialog $dialog
+    $previousAllowDeactivate = $script:AllowDeactivate
+    $script:AllowDeactivate = $true
+    $script:ModalDepth++
+    try {
+        if ($dialog.ShowDialog($script:Flyout) -ne [Windows.Forms.DialogResult]::OK) { return $null }
+        return @{ Button = $script:PromptButton; Values = @($boxes | ForEach-Object { $_.Text.Trim() }) }
+    }
+    finally {
+        $dialog.Dispose()
+        $script:ModalDepth--
+        $script:AllowDeactivate = $previousAllowDeactivate
+        if ($script:ModalDepth -eq 0 -and $script:RenderPending) {
+            $script:RenderPending = $false
+            Request-FlyoutRender
+        }
+    }
+}
+
+function Add-ServiceAccount {
+    param($Service)
+    $setup = $script:AccountSetup[$Service.Id]
+    $answer = Show-TextPrompt "Add a $($Service.Name) account" $setup.Help @('Name', $setup.Field) @('Work', $setup.Example) 'Add'
+    if ($null -eq $answer) { return }
+    $name, $where = $answer.Values
+    if (-not $name -or -not $where) {
+        Show-FlyoutMessage 'Enter a name and where to find the sign-in.'
+        return
+    }
+    if (Invoke-ConfigCommand '--add-account' $Service.Id $null @($name, $where)) {
+        Start-Refresh $true
+        Request-FlyoutRender
+    }
+}
+
+function Remove-ServiceAccount {
+    param($Service, [string]$Name)
+    $previousAllowDeactivate = $script:AllowDeactivate
+    $script:AllowDeactivate = $true
+    $script:ModalDepth++
+    try {
+        $answer = [Windows.Forms.MessageBox]::Show($script:Flyout, "Stop tracking the $($Service.Name) account $Name? Its sign-in isn't changed.", 'Needle', [Windows.Forms.MessageBoxButtons]::OKCancel, [Windows.Forms.MessageBoxIcon]::Question)
+    }
+    finally {
+        $script:ModalDepth--
+        $script:AllowDeactivate = $previousAllowDeactivate
+    }
+    if ($answer -ne [Windows.Forms.DialogResult]::OK) { return }
+    if (Invoke-ConfigCommand '--remove-account' $Service.Id $null @($Name)) {
+        Start-Refresh $true
+        Request-FlyoutRender
+    }
+}
+
+function Set-ServiceBudget {
+    param($Service)
+    $current = Get-Value (Get-Value (Get-Config) $Service.Id) 'monthly_budget' $null
+    $default = if ($null -ne $current -and [double]$current -gt 0) { ([double]$current).ToString([Globalization.CultureInfo]::InvariantCulture) } else { '' }
+    $hint = 'Monthly budget in US dollars. Needle shows this month''s spending against it and warns as it runs low. Without a budget it only shows what you''ve spent.'
+    $answer = Show-TextPrompt "$($Service.Name) budget" $hint @('Dollars per month') @($default) 'Save' @('No budget')
+    if ($null -eq $answer) { return }
+    $value = if ($answer.Button -eq 'No budget') { 'off' } else { [string]$answer.Values[0] }
+    if (-not $value) { return }
+    if (Invoke-ConfigCommand '--set-budget' $Service.Id $null @($value)) {
+        Start-Refresh $true
+        Request-FlyoutRender
     }
 }
 
@@ -1470,10 +1596,42 @@ function Render-SettingsView {
             }.GetNewClosure())
             $script:Content.Controls.Add($keyButton)
         }
+        if ($service.Id -in $script:BudgetServices) {
+            $serviceForBudget = $service
+            $budgetButton = New-FlyoutButton 'Budget' 128 $buttonY 83 30 ({ Set-ServiceBudget $serviceForBudget }.GetNewClosure())
+            $script:Content.Controls.Add($budgetButton)
+        }
         $idForRemove = $service.Id
         $remove = New-FlyoutButton 'Remove' 316 $buttonY 88 30 ({ Remove-Service $idForRemove }.GetNewClosure()) -Danger
         $script:Content.Controls.Add($remove)
         $script:RenderY = [Math]::Max($script:RenderY, $buttonY + 38)
+        if ($script:AccountSetup.ContainsKey($service.Id)) {
+            $providersById = @{}
+            if ($script:Data) {
+                foreach ($provider in @(Get-Value $script:Data 'providers' @())) { $providersById[[string](Get-Value $provider 'id' '')] = $provider }
+            }
+            foreach ($account in @(Get-Value (Get-Value $config $service.Id) 'accounts' @())) {
+                $accountName = [string](Get-Value $account 'name' '')
+                if (-not $accountName) { continue }
+                $slug = ($accountName.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+                if (-not $slug) { $slug = 'account' }
+                $state = $providersById["$($service.Id):$slug"]
+                $accountError = [string](Get-Value $state 'error' '')
+                $status = if ($accountError) { 'not working' } elseif (Test-ProviderConnected $state) { 'connected' } else { 'connecting' }
+                [void](Add-FlyoutText "$accountName  ($status)" 36 270 $script:UiFont ([Drawing.Color]::Empty) Left 4)
+                $accountY = $script:RenderY - 27
+                $serviceForAccount = $service
+                $nameForRemove = $accountName
+                $removeAccount = New-FlyoutButton 'Remove' 316 $accountY 88 26 ({ Remove-ServiceAccount $serviceForAccount $nameForRemove }.GetNewClosure())
+                $script:Content.Controls.Add($removeAccount)
+                if ($accountError) { [void](Add-FlyoutText $accountError 36 368 $script:UiFont (Get-ThemeColor 'critical') Left 4) }
+                $script:RenderY = [Math]::Max($script:RenderY, $accountY + 32)
+            }
+            $serviceForAdd = $service
+            $addAccount = New-FlyoutButton 'Add account' 36 $script:RenderY 110 28 ({ Add-ServiceAccount $serviceForAdd }.GetNewClosure())
+            $script:Content.Controls.Add($addAccount)
+            $script:RenderY += 36
+        }
     }
     Add-FlyoutDivider 5 10
     [void](Add-FlyoutText 'Display' 16 388 $script:UiBoldFont ([Drawing.Color]::Empty) Left 8)

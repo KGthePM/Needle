@@ -7,14 +7,14 @@
 var PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P", anthropic_api: "C$", openai_api: "O$" };
 var PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 var SERVICES = [
-    { id: "claude", name: "Claude" },
-    { id: "codex", name: "ChatGPT / Codex" },
+    { id: "claude", name: "Claude", accounts: "dir" },
+    { id: "codex", name: "ChatGPT / Codex", accounts: "dir" },
     { id: "zai", name: "z.ai", keyUrl: "https://z.ai/manage-apikey/apikey-list" },
     { id: "openrouter", name: "OpenRouter", keyUrl: "https://openrouter.ai/settings/keys" },
-    { id: "gemini", name: "Gemini" },
-    { id: "copilot", name: "GitHub Copilot" },
-    { id: "anthropic_api", name: "Anthropic API", keyUrl: "https://console.anthropic.com/settings/admin-keys" },
-    { id: "openai_api", name: "OpenAI API", keyUrl: "https://platform.openai.com/settings/organization/admin-keys" },
+    { id: "gemini", name: "Gemini", accounts: "dir" },
+    { id: "copilot", name: "GitHub Copilot", accounts: "user" },
+    { id: "anthropic_api", name: "Anthropic API", keyUrl: "https://console.anthropic.com/settings/admin-keys", budget: true },
+    { id: "openai_api", name: "OpenAI API", keyUrl: "https://platform.openai.com/settings/organization/admin-keys", budget: true },
 ];
 
 function level(left) {
@@ -152,6 +152,34 @@ function panelText(providers, mode, showRemaining) {
         }
     });
     return { text: parts.join("   "), worst: worst };
+}
+
+// How to sign in to a second account, shown when adding one.
+var ACCOUNT_HELP = {
+    claude: "Sign in to the other account in its own folder first, e.g. CLAUDE_CONFIG_DIR=~/.claude-work claude. Then enter that folder.",
+    codex: "Sign in to the other account in its own folder first, e.g. CODEX_HOME=~/.codex-work codex. Then enter that folder.",
+    gemini: "Sign in to the other account first, e.g. GEMINI_CLI_HOME=~/gemini-work gemini. Then enter its .gemini folder, e.g. ~/gemini-work/.gemini.",
+    copilot: "Add the other GitHub account to the GitHub CLI first with gh auth login. Then enter its GitHub username."
+};
+
+// Matches the fetcher's ids for extra accounts: "Client A" -> claude:client-a.
+function accountSlug(name) {
+    return String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "account";
+}
+
+// A service's extra accounts from config.json, skipping anything malformed.
+function accountsOf(config, serviceId) {
+    var section = config && config[serviceId];
+    var list = section && section.accounts;
+    if (!list || !list.filter) return [];
+    return list.filter(function (a) { return a && typeof a === "object" && a.name; });
+}
+
+// "$50" or "$12.50" for a budget; "None" when there isn't one.
+function budgetText(value) {
+    if (!(Number(value) > 0)) return "None";
+    var n = Number(value);
+    return "$" + (n === Math.round(n) ? String(n) : n.toFixed(2));
 }
 
 // Extra accounts of a service (claude:work) belong to that service's settings.

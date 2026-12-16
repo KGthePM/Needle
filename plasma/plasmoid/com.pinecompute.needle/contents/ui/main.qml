@@ -32,6 +32,11 @@ PlasmoidItem {
     property var alerted: ({})
     property bool checking: false
     property bool keyEntryVisible: false
+    property bool accountEntryVisible: false
+    property bool budgetEntryVisible: false
+    property string selectedAccount: ""
+    // Each service's page starts with its entry boxes closed.
+    onServiceIdChanged: { accountEntryVisible = false; budgetEntryVisible = false; selectedAccount = "" }
     property string keyEntryService: ""
     property string homeDir: ""
     property real altPhase: 0
@@ -775,6 +780,105 @@ PlasmoidItem {
                             labelText: "Try again"
                             visibleRow: root.serviceStatus(s) === "Not working"
                             onOpen: root.refresh(true)
+                        }
+                        // ----- monthly budget (API spend services)
+                        settingsRow {
+                            labelText: "Monthly budget…"
+                            visibleRow: !!s && !!s.budget
+                            valueText: NL.budgetText((root.configCache[root.serviceId] || {}).monthly_budget)
+                            onOpen: root.budgetEntryVisible = !root.budgetEntryVisible
+                        }
+                        ColumnLayout {
+                            visible: root.budgetEntryVisible && !!s && !!s.budget
+                            spacing: 6
+                            Layout.fillWidth: true
+                            QQC2.Label {
+                                text: "Needle shows this month's spending against this amount, in US dollars, and warns as it runs low. Without a budget it only shows what you've spent."
+                                color: full.tc.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            }
+                            QQC2.TextField { id: budgetField; placeholderText: "Dollars per month, e.g. 50"; Layout.fillWidth: true }
+                            RowLayout {
+                                QQC2.Button {
+                                    text: "No budget"
+                                    onClicked: { root.budgetEntryVisible = false; root.configureService(["--set-budget", NL.shellQuote(root.serviceId), "off"]) }
+                                }
+                                Item { Layout.fillWidth: true }
+                                QQC2.Button {
+                                    text: "Save"
+                                    enabled: budgetField.text.trim().length > 0
+                                    onClicked: {
+                                        root.budgetEntryVisible = false
+                                        root.configureService(["--set-budget", NL.shellQuote(root.serviceId), NL.shellQuote(budgetField.text.trim())])
+                                    }
+                                }
+                            }
+                        }
+                        // ----- extra accounts (sign-in services)
+                        sectionLabel { labelText: "MORE ACCOUNTS"; visible: !!s && !!s.accounts }
+                        Repeater {
+                            model: s && s.accounts ? NL.accountsOf(root.configCache, s.id) : []
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                readonly property var p: root.providerMap()[root.serviceId + ":" + NL.accountSlug(modelData.name)]
+                                readonly property bool expandedRow: root.selectedAccount === modelData.name
+                                spacing: 4
+                                Layout.fillWidth: true
+                                settingsRow {
+                                    labelText: modelData.name
+                                    valueText: (p && p.error ? "Not working" : NL.providerConnected(p) ? "Connected" : "Connecting…") + "  ›"
+                                    onOpen: root.selectedAccount = expandedRow ? "" : modelData.name
+                                }
+                                QQC2.Label {
+                                    visible: expandedRow
+                                    text: (modelData.dir || modelData.github_user || "") + (p && p.error ? "\n" + p.error : "")
+                                    color: full.tc.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                }
+                                QQC2.Button {
+                                    visible: expandedRow
+                                    text: "Remove " + modelData.name
+                                    onClicked: {
+                                        root.selectedAccount = ""
+                                        root.configureService(["--remove-account", NL.shellQuote(root.serviceId), NL.shellQuote(modelData.name)])
+                                    }
+                                }
+                            }
+                        }
+                        settingsRow {
+                            labelText: "Add account…"
+                            visibleRow: !!s && !!s.accounts
+                            onOpen: root.accountEntryVisible = !root.accountEntryVisible
+                        }
+                        ColumnLayout {
+                            visible: root.accountEntryVisible && !!s && !!s.accounts
+                            spacing: 6
+                            Layout.fillWidth: true
+                            QQC2.Label {
+                                text: s ? (NL.ACCOUNT_HELP[s.id] || "") : ""
+                                color: full.tc.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            }
+                            QQC2.TextField { id: accountName; placeholderText: "Name, e.g. Work"; Layout.fillWidth: true }
+                            QQC2.TextField {
+                                id: accountWhere
+                                placeholderText: s && s.accounts === "user" ? "GitHub username" : "Sign-in folder"
+                                Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                Item { Layout.fillWidth: true }
+                                QQC2.Button {
+                                    text: "Add"
+                                    enabled: accountName.text.trim().length > 0 && accountWhere.text.trim().length > 0
+                                    onClicked: {
+                                        root.accountEntryVisible = false
+                                        root.configureService(["--add-account", NL.shellQuote(root.serviceId),
+                                                               NL.shellQuote(accountName.text.trim()), NL.shellQuote(accountWhere.text.trim())])
+                                        accountName.text = ""
+                                        accountWhere.text = ""
+                                    }
+                                }
+                            }
                         }
                         settingsRow { labelText: "Remove…"; onOpen: root.removeService(s) }
                         ColumnLayout {

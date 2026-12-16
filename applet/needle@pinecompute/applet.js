@@ -64,15 +64,31 @@ const CUSTOM_COLORS = [
     ["theme-openrouter", "themeOpenrouter", "openrouter"],
 ];
 const SERVICES = [
-    { id: "claude", name: "Claude" },
-    { id: "codex", name: "ChatGPT / Codex" },
+    { id: "claude", name: "Claude", accounts: "dir" },
+    { id: "codex", name: "ChatGPT / Codex", accounts: "dir" },
     { id: "zai", name: "z.ai", keyUrl: "https://z.ai/manage-apikey/apikey-list" },
     { id: "openrouter", name: "OpenRouter", keyUrl: "https://openrouter.ai/settings/keys" },
-    { id: "gemini", name: "Gemini" },
-    { id: "copilot", name: "GitHub Copilot" },
-    { id: "anthropic_api", name: "Anthropic API", keyUrl: "https://console.anthropic.com/settings/admin-keys" },
-    { id: "openai_api", name: "OpenAI API", keyUrl: "https://platform.openai.com/settings/organization/admin-keys" },
+    { id: "gemini", name: "Gemini", accounts: "dir" },
+    { id: "copilot", name: "GitHub Copilot", accounts: "user" },
+    { id: "anthropic_api", name: "Anthropic API", keyUrl: "https://console.anthropic.com/settings/admin-keys", budget: true },
+    { id: "openai_api", name: "OpenAI API", keyUrl: "https://platform.openai.com/settings/organization/admin-keys", budget: true },
 ];
+// How to sign in to a second account, shown when adding one.
+const ACCOUNT_HELP = {
+    claude: "Sign in to the other account in its own folder first, e.g. CLAUDE_CONFIG_DIR=~/.claude-work claude. Then enter that folder.",
+    codex: "Sign in to the other account in its own folder first, e.g. CODEX_HOME=~/.codex-work codex. Then enter that folder.",
+    gemini: "Sign in to the other account first, e.g. GEMINI_CLI_HOME=~/gemini-work gemini. Then enter its .gemini folder, e.g. ~/gemini-work/.gemini.",
+    copilot: "Add the other GitHub account to the GitHub CLI first with gh auth login. Then enter its GitHub username.",
+};
+
+// Matches the fetcher's ids for extra accounts: "Client A" -> claude:client-a.
+function accountSlug(name) {
+    return String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "account";
+}
+
+function money0(n) {
+    return Number.isInteger(n) ? `$${n}` : money(n);
+}
 
 // Extra accounts of a service (claude:work) belong to that service's settings.
 const serviceOf = (p) => p.service || p.id;
@@ -460,6 +476,8 @@ class AIUsageApplet extends Applet.TextIconApplet {
         });
     }
 
+    // entry: true for one hidden API key box (actions get its text), or a list of
+    // { hint, text } boxes (actions get a list of their texts).
     _showDialog(title, message, buttons, entry) {
         if (this._dialog) this._dialog.close();
         const dialog = new ModalDialog.ModalDialog();
@@ -467,16 +485,19 @@ class AIUsageApplet extends Applet.TextIconApplet {
         dialog.contentLayout.add(label(title, "aiu-title"));
         const note = this._note(message, false);
         dialog.contentLayout.add(note);
-        let input = null;
-        if (entry) {
-            input = new St.Entry({ style_class: "aiu-key-entry", can_focus: true, hint_text: "API key" });
-            input.clutter_text.set_password_char("●");
-            dialog.contentLayout.add(input);
-        }
+        const fields = entry === true ? [{ hint: "API key", secret: true }] : (entry || []);
+        const inputs = fields.map((field) => {
+            const box = new St.Entry({ style_class: "aiu-key-entry", can_focus: true, hint_text: field.hint || "", text: field.text || "" });
+            if (field.secret) box.clutter_text.set_password_char("●");
+            dialog.contentLayout.add(box);
+            return box;
+        });
+        const input = inputs[0] || null;
         dialog.setButtons(buttons.map((button) => ({
             label: button.label,
             action: () => {
-                const value = input ? input.get_text().trim() : null;
+                const texts = inputs.map((box) => box.get_text().trim());
+                const value = entry === true ? texts[0] : inputs.length ? texts : null;
                 if (button.keepOpen && button.action) {
                     button.action(value);
                     return;
@@ -509,6 +530,50 @@ class AIUsageApplet extends Applet.TextIconApplet {
                 } },
             ],
             true
+        );
+    }
+
+    _addAccount(service) {
+        const where = service.accounts === "user" ? "GitHub username" : "Sign-in folder";
+        this._showDialog(
+            `Add a ${service.name} account`,
+            ACCOUNT_HELP[service.id] || "",
+            [
+                { label: "Cancel", key: Clutter.KEY_Escape },
+                { label: "Add", action: ([name, value]) => {
+                    if (name && value) this._configureService(["--add-account", service.id, name, value], null);
+                } },
+            ],
+            [{ hint: "Name, e.g. Work" }, { hint: where }]
+        );
+    }
+
+    _accountDialog(service, account, provider) {
+        const where = account.dir || account.github_user || "";
+        const state = provider && provider.error ? provider.error : this._providerConnected(provider) ? "Connected." : "Connecting…";
+        this._showDialog(
+            `${service.name} · ${account.name}`,
+            `${where}\n${state}`,
+            [
+                { label: "Close", key: Clutter.KEY_Escape },
+                { label: "Remove", action: () => this._configureService(["--remove-account", service.id, account.name], null) },
+            ],
+            null
+        );
+    }
+
+    _setBudget(service, current) {
+        this._showDialog(
+            `${service.name} monthly budget`,
+            "Needle shows this month's spending against this amount, in US dollars, and warns as it runs low. Without a budget it only shows what you've spent.",
+            [
+                { label: "Cancel", key: Clutter.KEY_Escape },
+                { label: "No budget", action: () => this._configureService(["--set-budget", service.id, "off"], null) },
+                { label: "Save", action: ([amount]) => {
+                    if (amount) this._configureService(["--set-budget", service.id, amount], null);
+                } },
+            ],
+            [{ hint: "Dollars per month, e.g. 50", text: current ? String(current) : "" }]
         );
     }
 
@@ -847,6 +912,20 @@ class AIUsageApplet extends Applet.TextIconApplet {
         if (provider && provider.error) this._content.add(this._note(provider.error, true));
         if (service.keyUrl) {
             this._settingRow(status === "Needs key" ? "Add key…" : "Change key…", "", () => this._addService(service, true));
+        }
+        if (service.budget) {
+            const budget = (config[service.id] || {}).monthly_budget;
+            this._settingRow("Monthly budget…", budget > 0 ? money0(budget) : "None", () => this._setBudget(service, budget));
+        }
+        if (service.accounts) {
+            this._content.add(label("MORE ACCOUNTS", "aiu-section-label", true));
+            const accounts = ((config[service.id] || {}).accounts || []).filter((a) => a && typeof a === "object" && a.name);
+            accounts.forEach((account) => {
+                const p = providers[`${service.id}:${accountSlug(account.name)}`];
+                const state = p && p.error ? "Not working" : this._providerConnected(p) ? "Connected" : "Connecting…";
+                this._settingRow(account.name, `${state}  ›`, () => this._accountDialog(service, account, p));
+            });
+            this._settingRow("Add account…", "", () => this._addAccount(service));
         }
         if (status === "Not working") this._settingRow("Try again", "", () => this._refresh(true));
         this._settingRow(service.keyUrl ? "Remove…" : "Remove", "", () => this._removeService(service), true);
