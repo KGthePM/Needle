@@ -60,7 +60,7 @@ SIGNATURE_URL = "https://pinecomputenj.com/needle"
 INK = {"ok": 32, "warn": 33, "crit": 31, "dim": None}  # green, yellow, red, default text
 DOT = {"claude": "🟠", "codex": "⚫", "zai": "🔵", "openrouter": "🟣", "gemini": "🔷", "copilot": "🟤",
        "local": "🟢"}
-PANEL_TAG = {"claude": "C", "codex": "G", "zai": "Z", "gemini": "M", "copilot": "P"}
+PANEL_TAG = {"claude": "C", "codex": "O", "zai": "Z", "gemini": "G", "copilot": "P"}
 PACE_WINDOWS = ("5-hour", "Weekly")
 # Settings > Menu bar shows. SwiftBar cycles through title lines on its own, so
 # "alternate" just prints one line per window.

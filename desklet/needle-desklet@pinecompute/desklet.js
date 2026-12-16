@@ -21,7 +21,7 @@ const FETCHER = GLib.build_filenamev([HOME, ".local", "bin", "needle"]);
 const CONFIG = GLib.getenv("NEEDLE_CONFIG") || GLib.build_filenamev([GLib.get_user_config_dir(), "needle", "config.json"]);
 
 // Panel-convention constants, mirrored from applet.js — do not drift.
-const PANEL_TAG = { claude: "C", codex: "G", zai: "Z", gemini: "M", copilot: "P" };
+const PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P" };
 const PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 const SIGNATURE = "PineNeedle";
 

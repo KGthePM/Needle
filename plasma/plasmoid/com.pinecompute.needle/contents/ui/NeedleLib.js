@@ -4,7 +4,7 @@
 
 .pragma library
 
-var PANEL_TAG = { claude: "C", codex: "G", zai: "Z", gemini: "M", copilot: "P" };
+var PANEL_TAG = { claude: "C", codex: "O", zai: "Z", gemini: "G", copilot: "P" };
 var PACE_WINDOWS = ["5-hour", "Weekly"]; // windows that decide "how much can I use right now"
 var SERVICES = [
     { id: "claude", name: "Claude" },

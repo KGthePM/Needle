@@ -474,7 +474,7 @@ function Test-ProviderShown {
 
 function Get-Summary {
     param($Data)
-    $tags = @{ claude = 'C'; codex = 'G'; zai = 'Z'; gemini = 'M'; copilot = 'P' }
+    $tags = @{ claude = 'C'; codex = 'O'; zai = 'Z'; gemini = 'G'; copilot = 'P' }
     $parts = @()
     $config = Get-Config
     $enabledIds = @(Get-EnabledServiceIds $config)

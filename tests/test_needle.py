@@ -1512,12 +1512,12 @@ $longData = '{"providers":[{"id":"claude","name":"Claude","connected":true,"wind
 Get-Summary $longData
 '''
         expected = [
-            "Needle | G 74%",
-            "Needle | G 62%",
-            "Needle | G 74%/H 62%/W",
-            "Needle | G 62%",
-            "Needle | G n/a",
-            "Needle | C 100%/H 100%/W G 100%/H 100%/W Z 100%/H 100%/W ...",
+            "Needle | O 74%",
+            "Needle | O 62%",
+            "Needle | O 74%/H 62%/W",
+            "Needle | O 62%",
+            "Needle | O n/a",
+            "Needle | C 100%/H 100%/W O 100%/H 100%/W Z 100%/H 100%/W ...",
         ]
         env = {**os.environ, "NEEDLE_TRAY_SCRIPT": str(ROOT / "windows" / "needle-tray.ps1")}
         for executable in WINDOWS_POWERSHELLS:

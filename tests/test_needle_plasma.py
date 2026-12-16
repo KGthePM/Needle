@@ -63,7 +63,7 @@ class NeedleLibTests(unittest.TestCase):
         ]
         for mode in ("tightest", "5-hour", "weekly", "both"):
             r = self.call("panelText(" + json.dumps(providers) + ", '" + mode + "', true)")
-            self.assertEqual(r["text"], "M 60%   P 5%")
+            self.assertEqual(r["text"], "G 60%   P 5%")
             self.assertEqual(r["worst"], "crit")
         self.assertEqual(self.call("bindingLeft(" + json.dumps(providers[1]) + ")"), 5)
         self.assertFalse(self.call("hasPaceWindow(" + json.dumps(providers[0]) + ")"))
