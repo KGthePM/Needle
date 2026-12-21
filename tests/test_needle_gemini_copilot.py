@@ -190,7 +190,7 @@ class CopilotTests(unittest.TestCase):
             root.mkdir()
             (root / "apps.json").write_text(json.dumps({"github.com:Iv1.abc": {"oauth_token": "editor"}}))
             (root / "hosts.json").write_text(json.dumps({"github.com": {"oauth_token": "editor"}}))
-            with mock.patch.dict(needle.os.environ, {"XDG_CONFIG_HOME": tmp}), \
+            with mock.patch.dict(needle.os.environ, {"XDG_CONFIG_HOME": tmp, "LOCALAPPDATA": tmp}), \
                     mock.patch.object(needle, "gh_token", return_value="cli"):
                 self.assertEqual(needle.copilot_credentials({}),
                                  [("editor", "Copilot editor sign-in"), ("cli", "GitHub CLI")])

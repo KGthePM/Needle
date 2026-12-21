@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -522,7 +523,58 @@ class ProviderTests(unittest.TestCase):
                     mock.patch.object(needle, "codex_credentials", return_value=("token", None, source)), \
                     mock.patch.object(needle, "http_get", side_effect=err):
                 with self.assertRaisesRegex(needle.ResponseError, guidance):
+                    needle.fetch_codex({"credential_source": "opencode" if source == "OpenCode" else "codex"})
+
+    def test_chatgpt_auto_recovers_stale_usage_after_opencode_401(self):
+        rejected = needle.urllib.error.HTTPError("https://chatgpt.com", 401, "Unauthorized", {}, None)
+        previous = {"providers": [{
+            "id": "codex", "ok": True, "stale": True, "error": "Rejected", "fetched_at": time.time() - 3600,
+            "windows": [{"label": "5-hour", "used": 100}],
+        }]}
+        usage = {"rate_limit": {"primary_window": {"used_percent": 7}}}
+        with mock.patch.object(needle, "opencode_credentials", return_value=("old", "old-account", "OpenCode")), \
+                mock.patch.object(needle, "codex_cli_credentials", return_value=("new", "new-account", "Codex CLI")), \
+                mock.patch.object(needle, "http_get", side_effect=[rejected, usage]) as get:
+            result = needle.snapshot({"codex": {}, "local": {"enabled": False}}, previous)["providers"][0]
+        self.assertEqual(result["source"], "Codex CLI")
+        self.assertEqual(result["windows"][0]["used"], 7)
+        self.assertNotIn("error", result)
+        self.assertNotIn("stale", result)
+        self.assertEqual([(call.args[1]["Authorization"], call.args[1]["ChatGPT-Account-Id"])
+                          for call in get.call_args_list], [("Bearer old", "old-account"), ("Bearer new", "new-account")])
+
+    def test_chatgpt_auto_preserves_rejection_without_a_different_sign_in(self):
+        rejected = needle.urllib.error.HTTPError("https://chatgpt.com", 401, "Unauthorized", {}, None)
+        for other in (None, ("token", None, "Codex CLI"), needle.ProviderError("Expired")):
+            with self.subTest(other=other), \
+                    mock.patch.object(needle, "opencode_credentials", return_value=("token", None, "OpenCode")), \
+                    mock.patch.object(needle, "codex_cli_credentials", side_effect=[other]), \
+                    mock.patch.object(needle, "http_get", side_effect=rejected) as get:
+                with self.assertRaisesRegex(needle.ResponseError, "Reconnect OpenAI in OpenCode"):
                     needle.fetch_codex({})
+                get.assert_called_once()
+
+    def test_chatgpt_never_retries_pinned_source_or_other_http_errors(self):
+        for mode, code in (("opencode", 401), ("auto", 403), ("auto", 429), ("auto", 500)):
+            error = needle.urllib.error.HTTPError("https://chatgpt.com", code, "Error", {}, None)
+            with self.subTest(mode=mode, code=code), \
+                    mock.patch.object(needle, "opencode_credentials", return_value=("old", None, "OpenCode")), \
+                    mock.patch.object(needle, "codex_cli_credentials") as cli, \
+                    mock.patch.object(needle, "http_get", side_effect=error) as get:
+                with self.assertRaises(needle.ResponseError if code == 401 else needle.urllib.error.HTTPError):
+                    needle.fetch_codex({"credential_source": mode})
+                cli.assert_not_called()
+                get.assert_called_once()
+
+    def test_chatgpt_auto_stops_after_both_sign_ins_are_rejected(self):
+        rejected = needle.urllib.error.HTTPError("https://chatgpt.com", 401, "Unauthorized", {}, None)
+        with mock.patch.object(needle, "opencode_credentials", return_value=("old", "old-account", "OpenCode")), \
+                mock.patch.object(needle, "codex_cli_credentials", return_value=("new", None, "Codex CLI")), \
+                mock.patch.object(needle, "http_get", side_effect=rejected) as get:
+            with self.assertRaisesRegex(needle.ResponseError, "Sign in again in Codex CLI"):
+                needle.fetch_codex({})
+        self.assertEqual(get.call_count, 2)
+        self.assertNotIn("ChatGPT-Account-Id", get.call_args.args[1])
 
     def test_successful_usage_marks_service_connected(self):
         fetch = mock.Mock(return_value={"windows": [{"label": "Weekly", "used": 10}]})
@@ -536,13 +588,44 @@ class ProviderTests(unittest.TestCase):
             result = needle.snapshot({"codex": {"enabled": True}}, {})
         self.assertFalse(result["providers"][0]["connected"])
 
-    def test_signin_needed_marks_provider_visible(self):
+    def test_first_signin_failure_stays_in_setup_even_with_legacy_cache(self):
+        cfg = {"claude": {"enabled": True}}
         fetch = mock.Mock(side_effect=needle.SignInNeeded("No plan sign-in found."))
         with mock.patch.object(needle, "PROVIDERS", [("claude", "Claude", fetch)]):
-            result = needle.snapshot({"claude": {"enabled": True}}, {})
-        provider = result["providers"][0]
-        self.assertTrue(provider["needs_signin"])
-        self.assertFalse(provider["connected"])
+            first = needle.snapshot(cfg, {})
+            again = needle.snapshot(cfg, first)
+            old = {"providers": [dict(first["providers"][0], needs_signin=True)]}
+            cached = needle.snapshot(cfg, old, cached_only=True)
+        for data in (first, again, cached):
+            provider = data["providers"][0]
+            self.assertNotIn("needs_signin", provider)
+            self.assertFalse(provider["connected"])
+            self.assertEqual(provider["error"], "No plan sign-in found.")
+
+    def test_lost_signin_keeps_only_the_previously_connected_account_visible(self):
+        cfg = {"claude": {"accounts": [{"name": "Work", "dir": "/work"}]}}
+        missing = needle.SignInNeeded("Sign in with Claude Code.")
+        usage = {"windows": [{"label": "Weekly", "used": 10}]}
+        fetch = mock.Mock(side_effect=[missing, usage, missing, missing, missing,
+                                       needle.SignInExpired("Sign-in expired."), missing, usage])
+        with mock.patch.object(needle, "PROVIDERS", [("claude", "Claude", fetch)]), \
+                mock.patch.object(needle.time, "time", side_effect=[1000, 2000, 3000, 4000]):
+            initial = needle.snapshot(cfg, {})
+            lost = needle.snapshot(cfg, initial)
+            expired = needle.snapshot(cfg, lost)
+            recovered = needle.snapshot(cfg, expired)
+        for data in (lost, expired):
+            main, work = data["providers"]
+            self.assertNotIn("needs_signin", main)
+            self.assertFalse(main["connected"])
+            self.assertTrue(work["connected"])
+            self.assertTrue(work["needs_signin"])
+            self.assertTrue(work["stale"])
+            self.assertEqual(work["windows"][0]["used"], 10)
+        self.assertEqual(lost["providers"][1]["error"], str(missing))
+        self.assertEqual(expired["providers"][1]["error"], "Sign-in expired.")
+        self.assertNotIn("needs_signin", recovered["providers"][1])
+        self.assertNotIn("error", recovered["providers"][1])
 
     def test_missing_key_is_not_signin_needed(self):
         fetch = mock.Mock(side_effect=needle.MissingKey("Add your key in Settings."))
@@ -756,6 +839,25 @@ class ProviderTests(unittest.TestCase):
                     needle.configure_service("claude", enabled=True)
             contents = path.read_text(encoding="utf-8")
         self.assertEqual(contents, "{broken")
+
+    def test_tray_visibility_preserves_service_and_other_settings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "config.json"
+            service = {"enabled": True, "api_key": "secret"}
+            path.write_text(json.dumps({"zai": service, "windows": {"theme": "night"}}), encoding="utf-8")
+            with mock.patch.object(needle, "CONFIG_PATH", path):
+                for name in ("zai", "local", "zai"):
+                    self.assertEqual(needle.run_config_command(["--hide-tray-service", name]), 0)
+                cfg = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(cfg["windows"], {"theme": "night", "hidden_services": ["zai", "local"]})
+                self.assertEqual(cfg["zai"], service)
+                self.assertNotIn("local", cfg)
+                self.assertEqual(needle.run_config_command(["--show-tray-service", "local"]), 0)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["windows"]["hidden_services"], ["zai"])
+                needle.configure_service("zai", enabled=False)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["windows"]["hidden_services"], [])
+                with self.assertRaisesRegex(ValueError, "Unknown service"):
+                    needle.configure_tray_visibility("unknown", hidden=True)
 
     def test_configure_tray_hover_percentage_mode_preserves_other_settings(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1471,8 +1573,22 @@ Test-CompleteThemePalette $partial
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip().splitlines(), expected)
 
+    def test_hide_and_restore_tray_service(self):
+        for executable in WINDOWS_POWERSHELLS:
+            with self.subTest(executable=executable), tempfile.TemporaryDirectory() as temp:
+                config = Path(temp) / "config.json"
+                config.write_text('{"claude": {}, "codex": {}}', encoding="utf-8")
+                result = subprocess.run(
+                    [executable, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     str(ROOT / "tests" / "tray_visibility.ps1"), sys.executable],
+                    env={**os.environ, "NEEDLE_CONFIG": str(config)},
+                    capture_output=True, text=True, timeout=30, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_summary_formats_each_hover_mode(self):
         script = r'''
+$ErrorActionPreference = 'Stop'
 $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
@@ -1484,6 +1600,10 @@ if ($errors.Count -gt 0) { throw $errors[0] }
 $names = @(
     'Get-Value',
     'Get-WindowLeft',
+    'Get-BindingLeft',
+    'Get-TrayServiceIds',
+    'Get-ProviderService',
+    'Test-ProviderShown',
     'Get-TrayHoverPercentageMode',
     'Get-Summary',
     'Get-EnabledServiceIds',

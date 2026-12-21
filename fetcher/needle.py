@@ -40,7 +40,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-VERSION = "1.25.0"
+VERSION = "1.27.0"
 TIMEOUT = 10
 
 
@@ -84,9 +84,7 @@ class SignInExpired(ProviderError):
 
 
 class SignInNeeded(ProviderError):
-    """There is no plan sign-in at all (signed out, or the CLI switched to an
-    API key). Front ends keep showing the provider card with this message so a
-    lost sign-in is visible instead of the provider silently vanishing."""
+    """No plan sign-in is available. This can also happen during initial setup."""
 
 
 class ResponseError(ProviderError):
@@ -224,7 +222,7 @@ def claude_oauths(cfg):
     oauths = [data.get("claudeAiOauth") or {} for data in found]
     oauths = [oauth for oauth in oauths if isinstance(oauth, dict) and oauth.get("accessToken")]
     if not oauths:
-        raise SignInNeeded("No plan sign-in found. Run `claude` to log in again (it may be using an API key).")
+        raise SignInNeeded("No plan sign-in found. Run `claude` to log in with your plan (it may be using an API key).")
     return oauths
 
 
@@ -523,8 +521,8 @@ def codex_credentials(cfg):
 CODEX_PLANS = {"prolite": "Pro Lite", "promax": "Pro Max"}
 
 
-def fetch_codex(cfg):
-    token, account, source = codex_credentials(cfg)
+def codex_usage(cfg, credentials):
+    token, account, _ = credentials
     headers = {
         "Authorization": f"Bearer {token}",
         # chatgpt.com sits behind bot protection, so present the same agent Codex does.
@@ -532,13 +530,32 @@ def fetch_codex(cfg):
     }
     if account:
         headers["ChatGPT-Account-Id"] = account
-    try:
-        data = http_get("https://chatgpt.com/backend-api/wham/usage", headers)
-    except urllib.error.HTTPError as err:
-        if err.code != 401:
-            raise
+    return http_get("https://chatgpt.com/backend-api/wham/usage", headers)
+
+
+def fetch_codex(cfg):
+    credentials = codex_credentials(cfg)
+    source = credentials[2]
+    while True:
+        try:
+            data = codex_usage(cfg, credentials)
+            break
+        except urllib.error.HTTPError as err:
+            if err.code != 401:
+                raise
+        # An unexpired OpenCode sign-in can still be rejected by the usage API.
+        # Only auto mode may switch accounts, and only to a different token.
+        if source == "OpenCode" and str(cfg.get("credential_source", "auto")).lower() == "auto":
+            try:
+                fallback = codex_cli_credentials(cfg)
+            except ProviderError:
+                fallback = None
+            if fallback and fallback[0] != credentials[0]:
+                credentials = fallback
+                source = credentials[2]
+                continue
         action = "Reconnect OpenAI in OpenCode" if source == "OpenCode" else "Sign in again in Codex CLI"
-        raise ResponseError(f"{source} sign-in was rejected. {action} if it persists.") from None
+        raise ResponseError(f"{source} sign-in was rejected. {action} if it persists.")
     limits = data.get("rate_limit") or {}
     windows = []
     for key, fallback in (("primary_window", "5-hour"), ("secondary_window", "Weekly")):
@@ -1513,6 +1530,11 @@ def configure_service(provider, enabled=None, api_key=None, clear_key=False):
         cfg[provider] = section
     if enabled is not None:
         section["enabled"] = bool(enabled)
+        if not enabled:
+            # Removing and later adding a service should bring it back to the tray.
+            windows = cfg.get("windows")
+            if isinstance(windows, dict) and isinstance(windows.get("hidden_services"), list):
+                windows["hidden_services"] = [s for s in windows["hidden_services"] if s != provider]
     if api_key is not None:
         section["api_key"] = api_key
         section["enabled"] = True
@@ -1571,6 +1593,23 @@ def configure_budget(service, amount):
         section["monthly_budget"] = value
     else:
         section.pop("monthly_budget", None)
+    write_json(CONFIG_PATH, cfg)
+
+
+def configure_tray_visibility(service, hidden):
+    """Hide a service and its accounts without changing the fetcher's settings."""
+    if service not in PROVIDER_IDS:
+        raise ValueError(f"Unknown service: {service}")
+    cfg = load_config_for_update()
+    if not isinstance(cfg.get("windows"), dict):
+        cfg["windows"] = {}
+    windows = cfg["windows"]
+    ids = windows.get("hidden_services", [])
+    if not isinstance(ids, list):
+        raise ValueError("windows.hidden_services must be a list.")
+    if hidden and service not in ids:
+        ids.append(service)
+    windows["hidden_services"] = ids if hidden else [s for s in ids if s != service]
     write_json(CONFIG_PATH, cfg)
 
 
@@ -1682,6 +1721,8 @@ def run_config_command(argv):
         "--disable-service": "disable",
         "--set-service-key": "set-key",
         "--clear-service-key": "clear-key",
+        "--hide-tray-service": "hide-tray",
+        "--show-tray-service": "show-tray",
         "--set-tray-hover-percentage-mode": "tray-hover-percentage-mode",
         "--set-windows-theme": "windows-theme",
         "--set-windows-custom-theme": "windows-custom-theme",
@@ -1713,6 +1754,8 @@ def run_config_command(argv):
             configure_service(value, enabled=False)
         elif action == "clear-key":
             configure_service(value, clear_key=True)
+        elif action in ("hide-tray", "show-tray"):
+            configure_tray_visibility(value, hidden=action == "hide-tray")
         elif action == "tray-hover-percentage-mode":
             configure_tray_hover_percentage_mode(value)
         elif action == "windows-theme":
@@ -1956,12 +1999,14 @@ def snapshot(cfg, cache, cached_only=False, force=False):
             msg = friendly(err, pid)
             if prev and (prev.get("windows") or prev.get("balance") or prev.get("tally")):
                 result = {**prev, "ok": True, "stale": True, "error": msg}
+                # Only this account's own usage is evidence of a previous connection.
+                result.pop("needs_signin", None)
+                if isinstance(err, (SignInNeeded, SignInExpired)):
+                    result["needs_signin"] = True
             else:
                 result = {"id": pid, "name": name, "ok": False, "error": msg}
                 if isinstance(err, MissingKey):
                     result["needs_key"] = True
-                if isinstance(err, SignInNeeded):
-                    result["needs_signin"] = True
             # A request that never connected (no network yet after waking, DNS down)
             # didn't reach the provider, so it doesn't start the cooldown either.
             reached = not isinstance(err, urllib.error.URLError) or isinstance(err, urllib.error.HTTPError)
@@ -1974,6 +2019,9 @@ def snapshot(cfg, cache, cached_only=False, force=False):
         # Cached data keeps it connected during temporary refresh failures.
         provider["connected"] = bool(provider.get("windows") or provider.get("balance")
                                      or (provider.get("tally") or {}).get("all_time"))
+        if not provider["connected"]:
+            # Older caches also marked first-time setup failures as lost sign-ins.
+            provider.pop("needs_signin", None)
         # Front ends show these so people know whether Refresh would change anything yet.
         provider["refresh_at"] = next_refresh_at(provider)
         provider["force_refresh_at"] = next_refresh_at(provider, force=True)

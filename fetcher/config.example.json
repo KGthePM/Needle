@@ -48,6 +48,7 @@
     "price_per_million": { "input": 1.00, "output": 5.00 }
   },
   "windows": {
+    "hidden_services": [],
     "tray_hover_percentage_mode": "weekly",
     "theme": "system"
   }

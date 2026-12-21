@@ -474,12 +474,22 @@ function Get-ProviderService {
     return [string](Get-Value $Provider 'id' '')
 }
 
+function Get-TrayServiceIds {
+    param($Config, [switch]$Hidden)
+    $ids = @(Get-EnabledServiceIds $Config)
+    # Local AI is enabled by default and has no setup entry in the service catalog.
+    if (Get-Value (Get-Value $Config 'local') 'enabled' $true) { $ids += 'local' }
+    $hiddenIds = @(Get-Value (Get-Value $Config 'windows') 'hidden_services' @())
+    foreach ($id in $ids) {
+        if (($id -in $hiddenIds) -eq $Hidden.IsPresent) { $id }
+    }
+}
+
 function Test-ProviderShown {
-    param($Provider, $EnabledIds)
-    $id = [string](Get-Value $Provider 'id' '')
-    # A lost sign-in stays visible with its message instead of the service silently vanishing.
-    return ($id -eq 'local' -or (Get-ProviderService $Provider) -in $EnabledIds)
-        -and ((Test-ProviderConnected $Provider) -or [bool](Get-Value $Provider 'needs_signin' $false))
+    param($Provider, $VisibleIds)
+    if ((Get-ProviderService $Provider) -notin $VisibleIds) { return $false }
+    # A lost sign-in retains cached usage. Old caches also flagged never-connected accounts.
+    return Test-ProviderConnected $Provider
 }
 
 function Get-Summary {
@@ -487,16 +497,20 @@ function Get-Summary {
     $tags = @{ claude = 'C'; codex = 'O'; zai = 'Z'; gemini = 'G'; copilot = 'P'; anthropic_api = 'C$'; openai_api = 'O$' }
     $parts = @()
     $config = Get-Config
-    $enabledIds = @(Get-EnabledServiceIds $config)
+    $visibleIds = @(Get-TrayServiceIds $config)
     $mode = Get-TrayHoverPercentageMode $config
     foreach ($provider in @(Get-Value $Data 'providers' @())) {
         $providerId = [string](Get-Value $provider 'id' '')
-        if (-not (Test-ProviderShown $provider $enabledIds)) { continue }
+        if (-not (Test-ProviderShown $provider $visibleIds)) { continue }
         # Local AI isn't a limit, so it stays out of the hover text; it has its own card.
         if (Get-Value $provider 'tally') { continue }
         # The fetcher names each account's letter (C2 for a second Claude); older caches don't.
         $tag = [string](Get-Value $provider 'tag' '')
         if (-not $tag) { $tag = if ($tags.ContainsKey($providerId)) { $tags[$providerId] } else { ([string](Get-Value $provider 'name' '?')).Substring(0, 1) } }
+        if (Get-Value $provider 'stale' $false) {
+            $parts += "$tag stale"
+            continue
+        }
         $windowLabels = switch ($mode) {
             'hourly' { @('5-hour') }
             'weekly' { @('Weekly') }
@@ -551,9 +565,10 @@ function Get-Summary {
 function Get-LowestLeft {
     param($Data)
     $values = @()
-    $enabledIds = @(Get-EnabledServiceIds (Get-Config))
+    $visibleIds = @(Get-TrayServiceIds (Get-Config))
     foreach ($provider in @(Get-Value $Data 'providers' @())) {
-        if ((Get-ProviderService $provider) -notin $enabledIds -or -not (Test-ProviderConnected $provider)) { continue }
+        if ((Get-ProviderService $provider) -notin $visibleIds -or -not (Test-ProviderConnected $provider)) { continue }
+        if (Get-Value $provider 'stale' $false) { continue }
         $left = Get-BindingLeft $provider
         if ($null -ne $left) { $values += [double]$left }
         $balance = Get-Value $provider 'balance'
@@ -1335,7 +1350,8 @@ function Render-Header {
 
 function Render-UsageView {
     $config = Get-Config
-    $enabledIds = @(Get-EnabledServiceIds $config)
+    $visibleIds = @(Get-TrayServiceIds $config)
+    $hiddenIds = @(Get-TrayServiceIds $config -Hidden)
     $providerColors = @{
         claude = Get-ThemeColor 'claude'
         codex = Get-ThemeColor 'codex'
@@ -1352,16 +1368,19 @@ function Render-UsageView {
     if ($script:Data) {
         $providers = @(
             foreach ($provider in @(Get-Value $script:Data 'providers' @())) {
-                if (Test-ProviderShown $provider $enabledIds) { $provider }
+                if (Test-ProviderShown $provider $visibleIds) { $provider }
             }
         )
     }
-    $serviceCount = @($providers | Where-Object { [string](Get-Value $_ 'id' '') -ne 'local' }).Count
+    # Extra accounts don't count toward the number of services already connected.
+    $connectedIds = @($providers | ForEach-Object { Get-Value $_ 'id' '' })
 
     if ($providers.Count -eq 0) {
         $script:RenderY = 52
-        [void](Add-FlyoutText 'No services connected yet' 16 388 $script:UiTitleFont (Get-ThemeColor 'text') Center 8)
-        [void](Add-FlyoutText 'Use Add more to connect a service.' 40 340 $script:UiFont (Get-ThemeColor 'muted') Center 22)
+        $heading = if ($hiddenIds.Count) { 'No services visible' } else { 'No services connected yet' }
+        $help = if ($hiddenIds.Count) { 'Use Add more to show hidden services or connect a new one.' } else { 'Use Add more to connect a service.' }
+        [void](Add-FlyoutText $heading 16 388 $script:UiTitleFont (Get-ThemeColor 'text') Center 8)
+        [void](Add-FlyoutText $help 40 340 $script:UiFont (Get-ThemeColor 'muted') Center 22)
         $add = New-FlyoutButton '+ Add more' 100 $script:RenderY 220 44 {
             $script:CurrentView = 'Add more'
             Request-FlyoutRender
@@ -1391,12 +1410,19 @@ function Render-UsageView {
         $dot.Size = [Drawing.Size]::new(10, 10)
         $dot.BackColor = $color
         $script:Content.Controls.Add($dot)
+        $hide = New-FlyoutButton 'Hide' 346 ($script:RenderY - 4) 58 26 {
+            param($sender, $eventArgs)
+            if (Invoke-ConfigCommand '--hide-tray-service' $sender.Tag) { Update-Tray }
+        }
+        $hide.Tag = $service
+        $hide.AccessibleName = "Hide $name and all accounts for this service"
+        $script:Content.Controls.Add($hide)
         $tally = Get-Value $provider 'tally'
         if ($tally) {
             # Local AI folds down to one line: click its title to show or hide the breakdown.
             $arrow = if ($script:LocalCollapsed) { [char]0x25B8 } else { [char]0x25BE }
             $total = if ($script:LocalCollapsed) { '   ' + (Format-Compact (Get-Value $tally 'all_time' 0)) + [char]0x2191 } else { '' }
-            $titleLabel = Add-FlyoutText "$title$total  $arrow" 34 370 $script:UiBoldFont ([Drawing.Color]::Empty) Left 8
+            $titleLabel = Add-FlyoutText "$title$total  $arrow" 34 304 $script:UiBoldFont ([Drawing.Color]::Empty) Left 8
             $titleLabel.Cursor = [Windows.Forms.Cursors]::Hand
             $titleLabel.Add_Click({
                 $script:LocalCollapsed = -not $script:LocalCollapsed
@@ -1408,14 +1434,28 @@ function Render-UsageView {
             }
         }
         else {
-            [void](Add-FlyoutText $title 34 370 $script:UiBoldFont ([Drawing.Color]::Empty) Left 8)
+            [void](Add-FlyoutText $title 34 304 $script:UiBoldFont ([Drawing.Color]::Empty) Left 8)
         }
 
+        $stale = Get-Value $provider 'stale' $false
+        if ($stale) {
+            [void](Add-FlyoutText 'Refresh failed. Showing last known usage.' 34 370 $script:UiBoldFont (Get-ThemeColor 'warning') Left 5)
+        }
         foreach ($window in @(Get-Value $provider 'windows' @())) {
+            $resetAt = [double](Get-Value $window 'resets_at' 0)
             $left = 100.0 - [double](Get-Value $window 'used' 100)
+            if ($stale) {
+                $label = Get-Value $window 'label' 'Limit'
+                $row = if ($resetAt -gt 0 -and $resetAt -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) {
+                    "$label window reset. Waiting for a new reading."
+                } else {
+                    '{0}: {1}% left at last refresh' -f $label, [Math]::Round($left)
+                }
+                [void](Add-FlyoutText $row 34 370 $script:UiFont (Get-ThemeColor 'muted') Left 5)
+                continue
+            }
             $filled = [Math]::Max(0, [Math]::Min(16, [Math]::Round(16 * $left / 100)))
             $bar = ('#' * $filled) + ('-' * (16 - $filled))
-            $resetAt = [double](Get-Value $window 'resets_at' 0)
             $reset = if ($resetAt -gt 0) { Format-Duration ($resetAt - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) } else { '' }
             $pace = Get-Pace $window
             $detail = [string](Get-Value $window 'detail' '')
@@ -1464,7 +1504,10 @@ function Render-UsageView {
         }
 
         $source = [string](Get-Value $provider 'source' '')
-        if ($source) { [void](Add-FlyoutText "Using $source" 34 370 $script:UiFont (Get-ThemeColor 'muted') Left 5) }
+        if ($source) {
+            $sourceText = if ($stale) { "Last reading from $source" } else { "Using $source" }
+            [void](Add-FlyoutText $sourceText 34 370 $script:UiFont (Get-ThemeColor 'muted') Left 5)
+        }
         $errorText = [string](Get-Value $provider 'error' '')
         if ($errorText) {
             [void](Add-FlyoutText ('! ' + $errorText) 34 370 $script:UiFont (Get-ThemeColor 'critical') Left 5)
@@ -1479,7 +1522,9 @@ function Render-UsageView {
 
     # The fetcher's one quiet sentence about where heavy work should go. Rendered, never recomputed.
     $hint = Get-Value $script:Data 'hint'
-    if ($hint) {
+    $visibleNames = @($providers | Where-Object { -not (Get-Value $_ 'stale' $false) } | ForEach-Object { Get-Value $_ 'name' '' })
+    if ($hint -and (Get-Value $hint 'from') -in $visibleNames -and
+        ((Get-Value $hint 'type') -ne 'route' -or (Get-Value $hint 'to') -in $visibleNames)) {
         $text = if ((Get-Value $hint 'type' '') -eq 'route') {
             '{0} has room until {1} — heavy jobs there until then' -f (Get-Value $hint 'to' ''), (Format-Clock (Get-Value $hint 'until' 0))
         }
@@ -1493,7 +1538,7 @@ function Render-UsageView {
     if ($script:LastError) {
         [void](Add-FlyoutText ('! ' + $script:LastError) 16 388 $script:UiFont (Get-ThemeColor 'critical') Left 8)
     }
-    if ($serviceCount -lt $script:Services.Count) {
+    if ($hiddenIds.Count -or @($script:Services | Where-Object { $_.Id -notin $connectedIds }).Count) {
         $add = New-FlyoutButton '+ Add more' 16 $script:RenderY 388 38 {
             $script:CurrentView = 'Add more'
             Request-FlyoutRender
@@ -1513,6 +1558,23 @@ function Render-UsageView {
 function Render-AddServiceView {
     $config = Get-Config
     $enabledIds = @(Get-EnabledServiceIds $config)
+    $hiddenIds = @(Get-TrayServiceIds $config -Hidden)
+    if ($hiddenIds.Count) {
+        [void](Add-FlyoutText 'Hidden services' 16 388 $script:UiBoldFont ([Drawing.Color]::Empty) Left 8)
+        foreach ($id in $hiddenIds) {
+            $name = if ($id -eq 'local') { 'Local AI' } else { ($script:Services | Where-Object { $_.Id -eq $id }).Name }
+            $show = New-FlyoutButton "Show $name" 16 $script:RenderY 388 34 {
+                param($sender, $eventArgs)
+                if (Invoke-ConfigCommand '--show-tray-service' $sender.Tag) {
+                    $script:CurrentView = 'Usage'
+                    Update-Tray
+                }
+            }
+            $show.Tag = $id
+            $script:Content.Controls.Add($show)
+            $script:RenderY += 40
+        }
+    }
     $providersById = @{}
     if ($script:Data) {
         foreach ($provider in @(Get-Value $script:Data 'providers' @())) {
@@ -1524,12 +1586,14 @@ function Render-AddServiceView {
             if ($providersById.ContainsKey($id) -and (Test-ProviderConnected $providersById[$id])) { $id }
         }
     )
-    $available = @($script:Services | Where-Object { $_.Id -notin $connectedIds })
+    $available = @($script:Services | Where-Object { $_.Id -notin $connectedIds -and $_.Id -notin $hiddenIds })
     if ($available.Count -eq 0) {
+        if ($hiddenIds.Count) { return }
         $script:RenderY = 48
         [void](Add-FlyoutText 'All services are connected.' 16 388 $script:UiBoldFont (Get-ThemeColor 'muted') Center 10)
         return
     }
+    if ($hiddenIds.Count) { Add-FlyoutDivider 5 10 }
     [void](Add-FlyoutText 'Connect another service or retry an incomplete setup.' 16 388 $script:UiFont (Get-ThemeColor 'muted') Left 12)
     foreach ($service in $available) {
         $idForClick = $service.Id
@@ -1537,7 +1601,8 @@ function Render-AddServiceView {
         $enabled = $service.Id -in $enabledIds
         $hasKey = -not [string]::IsNullOrWhiteSpace([string](Get-Value $section 'api_key' ''))
         $provider = if ($providersById.ContainsKey($service.Id)) { $providersById[$service.Id] } else { $null }
-        $buttonText = if ($enabled) { "Retry $($service.Name)" } else { $service.Name }
+        $buttonText = if ($enabled -and -not $service.Keyed) { "Check $($service.Name) sign-in" }
+                      elseif ($enabled) { "Retry $($service.Name)" } else { $service.Name }
         $buttonWidth = if ($enabled -and $service.Keyed -and $hasKey) { 285 } else { 388 }
         if ($enabled -and $service.Keyed -and -not $hasKey) {
             $buttonText = "Add $($service.Name) key"
@@ -1965,6 +2030,8 @@ function Update-Alerts {
         $left = Get-BindingLeft $provider
         if ($null -eq $left) { continue }
         $lefts[$id] = $left
+        # Keep any prior alert state until we have a fresh reading.
+        if (Get-Value $provider 'stale' $false) { continue }
         $name = [string](Get-Value $provider 'name' $id)
         if ($left -le 10 -and -not $script:Alerted.ContainsKey($id)) {
             $script:Alerted[$id] = $true

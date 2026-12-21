@@ -74,7 +74,7 @@ class ExpandTests(unittest.TestCase):
                 mock.patch.object(needle.subprocess, "run") as run:
             run.return_value.returncode = 0
             needle.refresh_claude_sign_in({"config_dir": "/w", "account_slug": "claude-work"})
-            self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CONFIG_DIR"], "/w")
+            self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CONFIG_DIR"], str(Path("/w")))
             self.assertTrue((Path(tmp) / "claude-refresh-claude-work.json").exists())
 
     def test_gh_token_for_a_named_user(self):
