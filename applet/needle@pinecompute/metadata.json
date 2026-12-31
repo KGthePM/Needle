@@ -2,7 +2,7 @@
   "uuid": "needle@pinecompute",
   "name": "Needle",
   "description": "Claude, ChatGPT/Codex, Gemini, GitHub Copilot, z.ai and OpenRouter limits at a glance",
-  "version": "1.27.0",
+  "version": "1.27.1",
   "max-instances": 1,
   "author": "KGthePM"
 }

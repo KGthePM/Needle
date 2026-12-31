@@ -40,7 +40,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-VERSION = "1.27.0"
+VERSION = "1.27.1"
 TIMEOUT = 10
 
 

@@ -543,6 +543,19 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual([(call.args[1]["Authorization"], call.args[1]["ChatGPT-Account-Id"])
                           for call in get.call_args_list], [("Bearer old", "old-account"), ("Bearer new", "new-account")])
 
+    def test_chatgpt_fallback_does_not_change_next_refresh_preference(self):
+        cfg = {"enabled": True}
+        rejected = needle.urllib.error.HTTPError("https://chatgpt.com", 401, "Unauthorized", {}, None)
+        usage = {"rate_limit": {"primary_window": {"used_percent": 7}}}
+        with mock.patch.object(needle, "opencode_credentials", side_effect=[
+            ("old", None, "OpenCode"), ("renewed", None, "OpenCode"),
+        ]), mock.patch.object(needle, "codex_cli_credentials", return_value=("cli", None, "Codex CLI")) as cli, \
+                mock.patch.object(needle, "http_get", side_effect=[rejected, usage, usage]):
+            self.assertEqual(needle.fetch_codex(cfg)["source"], "Codex CLI")
+            self.assertEqual(needle.fetch_codex(cfg)["source"], "OpenCode")
+        cli.assert_called_once()
+        self.assertNotIn("credential_source", cfg)
+
     def test_chatgpt_auto_preserves_rejection_without_a_different_sign_in(self):
         rejected = needle.urllib.error.HTTPError("https://chatgpt.com", 401, "Unauthorized", {}, None)
         for other in (None, ("token", None, "Codex CLI"), needle.ProviderError("Expired")):
@@ -808,6 +821,29 @@ class ProviderTests(unittest.TestCase):
             result = needle.snapshot({"codex": {"credential_source": "auto"}}, {})
         self.assertEqual(result["providers"][0]["id"], "codex")
         fetch.assert_called_once()
+
+    def test_enabling_service_keeps_credential_source_optional(self):
+        example = ROOT / "fetcher" / "config.example.json"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "config.json"
+            shutil.copyfile(example, path)
+            with mock.patch.object(needle, "CONFIG_PATH", path):
+                for service in ("codex", "copilot"):
+                    with self.subTest(service=service):
+                        self.assertNotIn("credential_source", needle.load_config_for_update()[service])
+                        needle.configure_service(service, enabled=True)
+                        self.assertNotIn("credential_source", needle.load_config_for_update()[service])
+
+    def test_reenabling_services_preserves_existing_sign_in_overrides(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "config.json"
+            cfg = {"codex": {"credential_source": "codex"}, "copilot": {"credential_source": "gh"}}
+            path.write_text(json.dumps(cfg), encoding="utf-8")
+            with mock.patch.object(needle, "CONFIG_PATH", path):
+                for service, section in cfg.items():
+                    needle.configure_service(service, enabled=False)
+                    needle.configure_service(service, enabled=True)
+                    self.assertEqual(needle.load_config_for_update()[service], {**section, "enabled": True})
 
     def test_configure_service_preserves_other_settings(self):
         with tempfile.TemporaryDirectory() as temp:

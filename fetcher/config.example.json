@@ -7,8 +7,7 @@
   },
   "codex": {
     "enabled": false,
-    "_note": "Uses the active ChatGPT sign-in from OpenCode first, then Codex CLI as a fallback. Nothing to paste here.",
-    "credential_source": "auto"
+    "_note": "Uses the active ChatGPT sign-in from OpenCode first, then Codex CLI as a fallback. Nothing to paste here."
   },
   "zai": {
     "enabled": false,
@@ -27,8 +26,7 @@
   },
   "copilot": {
     "enabled": false,
-    "_note": "Uses a Copilot editor sign-in, then the GitHub CLI (gh auth login). Nothing to paste here.",
-    "credential_source": "auto"
+    "_note": "Uses a Copilot editor sign-in, then the GitHub CLI (gh auth login). Nothing to paste here."
   },
   "anthropic_api": {
     "enabled": false,
